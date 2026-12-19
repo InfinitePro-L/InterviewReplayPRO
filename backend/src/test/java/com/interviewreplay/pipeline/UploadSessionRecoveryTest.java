@@ -115,16 +115,26 @@ class UploadSessionRecoveryTest {
         pendingRecord.setAnalysisStatus(AnalysisStatus.PENDING);
         when(interviewRecordMapper.selectById(10L)).thenReturn(pendingRecord);
         when(interviewRecordMapper.update(isNull(), any())).thenReturn(1);
+        when(sessionMapper.markCompleted(eq("up-exists"), any(LocalDateTime.class))).thenReturn(1);
         when(analysisDispatcher.dispatchTranscribeAndProofread(10L)).thenReturn(501L);
 
+        InterviewRecord pendingMissingRecord = new InterviewRecord();
+        pendingMissingRecord.setId(11L);
+        pendingMissingRecord.setDeleted(false);
+        pendingMissingRecord.setAnalysisStatus(AnalysisStatus.PENDING);
+        when(interviewRecordMapper.selectById(11L)).thenReturn(pendingMissingRecord);
         when(audioStorageService.doesObjectExist("interviews/11/original/b.mp3")).thenReturn(false);
+        when(audioStorageService.listUploadedParts("interviews/11/original/b.mp3", "up-missing")).thenReturn(List.of());
+        when(sessionMapper.compareAndSetCompletingIfTimedOut(
+                "up-missing", UploadSessionStatus.UPLOADING, 120L))
+                .thenReturn(1);
 
         recoveryRunner.run(new DefaultApplicationArguments());
 
         verify(sessionMapper).markCompleted(eq("up-exists"), any(LocalDateTime.class));
         verify(analysisDispatcher).dispatchTranscribeAndProofread(10L);
-        verify(sessionMapper).compareAndSetStatus(
-                "up-missing", UploadSessionStatus.COMPLETING, UploadSessionStatus.UPLOADING);
+        verify(sessionMapper).compareAndSetCompletingIfTimedOut(
+                "up-missing", UploadSessionStatus.UPLOADING, 120L);
         verify(analysisDispatcher, never()).dispatchTranscribeAndProofread(11L);
     }
 
@@ -141,12 +151,14 @@ class UploadSessionRecoveryTest {
         transcodingRecord.setOriginalAudioKey("interviews/12/original/c.mp3");
         transcodingRecord.setAnalysisStatus(AnalysisStatus.TRANSCODING);
         when(interviewRecordMapper.selectById(12L)).thenReturn(transcodingRecord);
+        when(interviewRecordMapper.update(isNull(), any())).thenReturn(0);
+        when(sessionMapper.lockInterviewRecordForUpdate(12L)).thenReturn(transcodingRecord);
+        when(sessionMapper.markCompleted(eq("up-already"), any(LocalDateTime.class))).thenReturn(1);
 
         int count = uploadService.recoverStuckCompletingSessions();
 
         assertThat(count).isEqualTo(1);
         verify(sessionMapper).markCompleted(eq("up-already"), any(LocalDateTime.class));
-        verify(interviewRecordMapper, never()).update(isNull(), any());
         verify(analysisDispatcher, never()).dispatchTranscribeAndProofread(12L);
     }
 

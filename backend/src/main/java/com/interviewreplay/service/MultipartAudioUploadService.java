@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -51,7 +52,26 @@ public class MultipartAudioUploadService {
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of("mp3", "m4a", "wav", "aac", "flac", "ogg");
     private static final Pattern MD5_PATTERN = Pattern.compile("^[0-9a-f]{32}$");
     private static final int MAX_SIGN_PARTS_BATCH = 100;
+    private static final int MAX_ACTIVE_RESOLUTION_ATTEMPTS = 3;
+    private static final long MIN_COMPLETING_TIMEOUT_SECONDS = 5L;
+    private static final long DEFAULT_COMPLETING_TIMEOUT_SECONDS = 120L;
+    private static final long OWNER_WINDOW_SAFETY_MARGIN_SECONDS = 2L;
     private static final String DEFAULT_CONTENT_TYPE = "application/octet-stream";
+
+    private enum CompletingRecoveryResult {
+        COMPLETED,
+        ROLLED_BACK_TO_UPLOADING,
+        EXPIRED_OR_ABORTED,
+        STILL_PENDING
+    }
+
+    private enum BindOutcome {
+        BOUND,
+        ALREADY_BOUND_SAME_OBJECT,
+        UNBOUND_NEEDS_DELETE,
+        SESSION_LOST,
+        INCONSISTENT_BOUND_SESSION
+    }
 
     private final InterviewService interviewService;
     private final InterviewRecordMapper interviewRecordMapper;
@@ -61,6 +81,7 @@ public class MultipartAudioUploadService {
     private final AnalysisDispatcher analysisDispatcher;
     private final OssProperties ossProperties;
     private final TransactionTemplate transactionTemplate;
+    private LongSupplier nanoTimeSupplier = System::nanoTime;
 
     public MultipartAudioUploadService(
             InterviewService interviewService,
@@ -81,6 +102,10 @@ public class MultipartAudioUploadService {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
+    void setNanoTimeSupplier(LongSupplier nanoTimeSupplier) {
+        this.nanoTimeSupplier = nanoTimeSupplier != null ? nanoTimeSupplier : System::nanoTime;
+    }
+
     public MultipartInitResponse init(Long interviewId, MultipartInitRequest request) {
         if (request == null || request.fileSize() == null) {
             throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
@@ -94,38 +119,89 @@ public class MultipartAudioUploadService {
         String normalizedMd5 = normalizeAndValidateMd5(request.fileMd5());
         String contentType = hasText(request.contentType()) ? request.contentType().trim() : DEFAULT_CONTENT_TYPE;
 
-        InterviewRecord record = interviewService.requireActiveInterview(interviewId);
-        if (record.getAnalysisStatus() != null && record.getAnalysisStatus() != AnalysisStatus.PENDING) {
-            throw new BusinessException(ErrorCode.INVALID_STATE, "当前档案状态不允许上传音频");
-        }
+        InterviewRecord record = requireUploadableInterview(interviewId);
 
         int partSize = ossProperties.getPartSize();
         int totalParts = calculateTotalParts(fileSize, partSize);
         LocalDateTime now = LocalDateTime.now();
 
-        AudioUploadSession active = sessionMapper.findActiveByInterviewId(interviewId);
-        if (active != null) {
+        boolean resolvedActive = false;
+        boolean stateChanged = false;
+        for (int attempt = 0; attempt < MAX_ACTIVE_RESOLUTION_ATTEMPTS; attempt++) {
+            now = LocalDateTime.now();
+            AudioUploadSession active = sessionMapper.findActiveByInterviewId(interviewId);
+            if (active == null) {
+                resolvedActive = true;
+                break;
+            }
             if (active.getStatus() == UploadSessionStatus.COMPLETING) {
-                throw new BusinessException(ErrorCode.INVALID_STATE, "文件正在合并中，请稍候");
+                if (!isCompletingTimedOut(active, now)) {
+                    throw new BusinessException(ErrorCode.INVALID_STATE, "文件正在合并中，请稍候");
+                }
+                CompletingRecoveryResult recovery = recoverStuckCompletingSessionInternal(active);
+                stateChanged = true;
+                if (recovery == CompletingRecoveryResult.COMPLETED) {
+                    throw new BusinessException(ErrorCode.INVALID_STATE, "音频已完成合并，无需重复上传");
+                }
+                continue;
             }
             if (isExpired(active, now)) {
-                expireSessionAndAbort(active);
-            } else if (!isSameFileSession(active, normalizedMd5, fileSize, partSize)) {
-                abortSession(active);
-            } else {
-                try {
-                    List<UploadedPartInfo> uploadedParts = audioStorageService.listUploadedParts(
-                            active.getObjectKey(), active.getUploadId());
-                    return toInitResponse(active, true, uploadedParts);
-                } catch (OSSException ex) {
-                    if ("NoSuchUpload".equals(ex.getErrorCode())) {
-                        sessionMapper.compareAndSetStatus(
-                                active.getUploadId(), UploadSessionStatus.UPLOADING, UploadSessionStatus.EXPIRED);
-                    } else {
-                        throw ex;
-                    }
+                stateChanged = true;
+                if (expireSessionAndAbort(active)) {
+                    resolvedActive = true;
+                    break;
                 }
+                checkSessionDidNotComplete(interviewId, active.getUploadId());
+                continue;
             }
+            if (!isSameFileSession(active, normalizedMd5, fileSize, partSize)) {
+                stateChanged = true;
+                if (abortSession(active)) {
+                    resolvedActive = true;
+                    break;
+                }
+                checkSessionDidNotComplete(interviewId, active.getUploadId());
+                continue;
+            }
+            try {
+                List<UploadedPartInfo> uploadedParts = audioStorageService.listUploadedParts(
+                        active.getObjectKey(), active.getUploadId());
+                return toInitResponse(active, true, uploadedParts);
+            } catch (OSSException ex) {
+                if (isNoSuchUpload(ex)) {
+                    stateChanged = true;
+                    // F1: OSS uploadId disappeared — probe whether a late merge actually created the object
+                    if (audioStorageService.doesObjectExist(active.getObjectKey())) {
+                        int claimedForBind = sessionMapper.compareAndSetStatus(
+                                active.getUploadId(), UploadSessionStatus.UPLOADING, UploadSessionStatus.COMPLETING);
+                        if (claimedForBind == 1) {
+                            CompletingRecoveryResult recovery = recoverConfirmedMergedObject(active);
+                            if (recovery == CompletingRecoveryResult.COMPLETED) {
+                                throw new BusinessException(ErrorCode.INVALID_STATE, "音频已完成合并，无需重复上传");
+                            }
+                            continue;
+                        }
+                        checkSessionDidNotComplete(interviewId, active.getUploadId());
+                        continue;
+                    }
+                    int expired = sessionMapper.compareAndSetStatus(
+                            active.getUploadId(), UploadSessionStatus.UPLOADING, UploadSessionStatus.EXPIRED);
+                    if (expired == 1) {
+                        cleanupUnboundLateObjectIfExists(interviewId, active.getObjectKey());
+                        resolvedActive = true;
+                        break;
+                    }
+                    checkSessionDidNotComplete(interviewId, active.getUploadId());
+                    continue;
+                }
+                throw ex;
+            }
+        }
+        if (!resolvedActive) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话状态已变更，请重试");
+        }
+        if (stateChanged) {
+            record = requireUploadableInterview(interviewId);
         }
 
         String objectKey = buildOriginalObjectKey(interviewId, extension);
@@ -148,9 +224,24 @@ public class MultipartAudioUploadService {
         session.setStatus(UploadSessionStatus.UPLOADING);
         session.setExpiresAt(now.plus(sessionTtl));
 
+        // F4: Insert inside a short transaction locking interview_record FOR UPDATE (global order: record -> session)
+        // so concurrent delete or legacy upload binding cannot interleave with active session creation.
         try {
-            sessionMapper.insert(session);
+            transactionTemplate.executeWithoutResult(txStatus -> {
+                InterviewRecord locked = sessionMapper.lockInterviewRecordForUpdate(interviewId);
+                if (locked == null || Boolean.TRUE.equals(locked.getDeleted())) {
+                    throw new BusinessException(ErrorCode.NOT_FOUND, "记录不存在或已删除");
+                }
+                if ((locked.getAnalysisStatus() != null && locked.getAnalysisStatus() != AnalysisStatus.PENDING)
+                        || hasText(locked.getOriginalAudioKey())) {
+                    throw new BusinessException(ErrorCode.INVALID_STATE, "当前档案状态不允许上传音频");
+                }
+                sessionMapper.insert(session);
+            });
             return toInitResponse(session, false, List.of());
+        } catch (BusinessException ex) {
+            safeAbortMultipartUpload(objectKey, uploadId);
+            throw ex;
         } catch (DuplicateKeyException ex) {
             safeAbortMultipartUpload(objectKey, uploadId);
             AudioUploadSession winner = sessionMapper.findActiveByInterviewId(interviewId);
@@ -163,13 +254,24 @@ public class MultipartAudioUploadService {
             }
             throw new BusinessException(ErrorCode.INVALID_STATE, "存在并发上传会话，请重试");
         } catch (RuntimeException ex) {
-            safeAbortMultipartUpload(objectKey, uploadId);
+            // B2: Never abort solely based on a plain SELECT returning null (original insert may still be committing).
+            // Only abort if a locked current-read proves the insert can no longer succeed.
+            if (canSafelyAbortUncommittedInit(interviewId, uploadId)) {
+                safeAbortMultipartUpload(objectKey, uploadId);
+            } else {
+                log.warn("Ambiguous DB error inserting upload session uploadId={}, objectKey={}; skipped blind OSS abort",
+                        uploadId, objectKey);
+            }
             throw ex;
         }
     }
 
     public SignPartsResponse signParts(Long interviewId, String uploadId, SignPartsRequest request) {
-        interviewService.requireActiveInterview(interviewId);
+        InterviewRecord record = interviewService.requireActiveInterview(interviewId);
+        if ((record.getAnalysisStatus() != null && record.getAnalysisStatus() != AnalysisStatus.PENDING)
+                || hasText(record.getOriginalAudioKey())) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "当前档案状态不允许签发分片链接");
+        }
         if (request == null || request.partNumbers() == null || request.partNumbers().isEmpty()) {
             throw new BusinessException(ErrorCode.INVALID_ARGUMENT, "分片编号列表不能为空");
         }
@@ -182,7 +284,16 @@ public class MultipartAudioUploadService {
             throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话状态不允许签发分片链接");
         }
         if (isExpired(session, LocalDateTime.now())) {
-            expireSessionAndAbort(session);
+            if (expireSessionAndAbort(session)) {
+                throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话已过期，请重新初始化");
+            }
+            AudioUploadSession latest = sessionMapper.findByInterviewIdAndUploadId(interviewId, uploadId);
+            if (latest != null && latest.getStatus() == UploadSessionStatus.COMPLETING) {
+                throw new BusinessException(ErrorCode.INVALID_STATE, "文件正在合并中，请稍候");
+            }
+            if (latest != null && latest.getStatus() == UploadSessionStatus.COMPLETED) {
+                throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话已完成");
+            }
             throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话已过期，请重新初始化");
         }
 
@@ -218,8 +329,9 @@ public class MultipartAudioUploadService {
             throw new BusinessException(ErrorCode.NOT_FOUND, "上传会话不存在");
         }
 
-        int claimed = sessionMapper.compareAndSetStatus(
-                uploadId, UploadSessionStatus.UPLOADING, UploadSessionStatus.COMPLETING);
+        long timeoutSeconds = resolveCompletingTimeoutSeconds();
+        long claimedAtNanos = nanoTimeSupplier.getAsLong();
+        int claimed = sessionMapper.claimUploadingForCompleting(uploadId);
         if (claimed == 0) {
             AudioUploadSession current = sessionMapper.findByInterviewIdAndUploadId(interviewId, uploadId);
             if (current == null) {
@@ -228,17 +340,36 @@ public class MultipartAudioUploadService {
             if (current.getStatus() == UploadSessionStatus.COMPLETED) {
                 return buildIdempotentAccepted(interviewId);
             }
+            if (current.getStatus() == UploadSessionStatus.UPLOADING) {
+                if (isExpired(current, LocalDateTime.now())) {
+                    expireSessionAndAbort(current);
+                    throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话已过期，请重新初始化");
+                }
+                throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话状态已变更，请重试");
+            }
             if (current.getStatus() == UploadSessionStatus.COMPLETING) {
                 if (!isCompletingTimedOut(current, LocalDateTime.now())) {
                     throw new BusinessException(ErrorCode.INVALID_STATE, "文件正在合并中，请稍候");
                 }
-                boolean recoveredCompleted = recoverStuckCompletingSession(current);
-                if (recoveredCompleted) {
+                CompletingRecoveryResult recovery = recoverStuckCompletingSessionInternal(current);
+                if (recovery == CompletingRecoveryResult.COMPLETED) {
                     return buildIdempotentAccepted(interviewId);
                 }
-                int reclaimed = sessionMapper.compareAndSetStatus(
-                        uploadId, UploadSessionStatus.UPLOADING, UploadSessionStatus.COMPLETING);
+                if (recovery == CompletingRecoveryResult.EXPIRED_OR_ABORTED) {
+                    throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话已失效，请重新初始化");
+                }
+                claimedAtNanos = nanoTimeSupplier.getAsLong();
+                int reclaimed = sessionMapper.claimUploadingForCompleting(uploadId);
                 if (reclaimed == 0) {
+                    AudioUploadSession latest = sessionMapper.findByInterviewIdAndUploadId(interviewId, uploadId);
+                    if (latest != null && latest.getStatus() == UploadSessionStatus.COMPLETED) {
+                        return buildIdempotentAccepted(interviewId);
+                    }
+                    if (latest != null && latest.getStatus() == UploadSessionStatus.UPLOADING
+                            && isExpired(latest, LocalDateTime.now())) {
+                        expireSessionAndAbort(latest);
+                        throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话已过期，请重新初始化");
+                    }
                     throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话状态已变更，请重试");
                 }
                 session = current;
@@ -247,63 +378,137 @@ public class MultipartAudioUploadService {
             }
         }
 
-        if (record.getAnalysisStatus() != null && record.getAnalysisStatus() != AnalysisStatus.PENDING) {
-            sessionMapper.compareAndSetStatus(
-                    uploadId, UploadSessionStatus.COMPLETING, UploadSessionStatus.UPLOADING);
+        if ((record.getAnalysisStatus() != null && record.getAnalysisStatus() != AnalysisStatus.PENDING)
+                || hasText(record.getOriginalAudioKey())) {
+            // F8: If interview already bound THIS session's object, reconcile idempotently;
+            // otherwise this session permanently lost binding eligibility — abort only if still owning COMPLETING.
+            if (session.getObjectKey().equals(record.getOriginalAudioKey())) {
+                BindOutcome reconcile = bindObjectAndMarkSession(session);
+                if (reconcile == BindOutcome.ALREADY_BOUND_SAME_OBJECT) {
+                    return buildIdempotentAccepted(interviewId);
+                }
+                throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话状态异常，请稍后重试");
+            }
+            if (isWithinOwnerWindow(claimedAtNanos, timeoutSeconds)
+                    && sessionMapper.compareAndSetCompletingIfNotTimedOut(
+                            uploadId, UploadSessionStatus.ABORTED, timeoutSeconds) == 1) {
+                safeAbortMultipartUpload(session.getObjectKey(), uploadId);
+                cleanupUnboundLateObjectIfExists(interviewId, session.getObjectKey());
+            }
             throw new BusinessException(ErrorCode.INVALID_STATE, "当前档案状态不允许合并音频");
         }
 
+        boolean alreadyMergedInOss = false;
+        List<UploadedPartInfo> validatedParts = null;
         try {
             List<UploadedPartInfo> uploadedParts = audioStorageService.listUploadedParts(
                     session.getObjectKey(), uploadId);
-            List<UploadedPartInfo> validatedParts = validateParts(session, uploadedParts);
-            audioStorageService.completeMultipartUpload(session.getObjectKey(), uploadId, validatedParts);
+            validatedParts = validateParts(session, uploadedParts);
+        } catch (OSSException ex) {
+            if (isNoSuchUpload(ex)) {
+                boolean exists;
+                try {
+                    exists = audioStorageService.doesObjectExist(session.getObjectKey());
+                } catch (RuntimeException probeEx) {
+                    log.warn("Probe doesObjectExist failed after NoSuchUpload during listUploadedParts for uploadId={}: {}",
+                            uploadId, probeEx.getMessage());
+                    throw ex;
+                }
+                if (exists) {
+                    alreadyMergedInOss = true;
+                } else {
+                    transitionOwnedCompletingIfStillValid(
+                            uploadId, UploadSessionStatus.EXPIRED, claimedAtNanos, timeoutSeconds);
+                    throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话已过期，请重新初始化");
+                }
+            } else {
+                transitionOwnedCompletingIfStillValid(
+                        uploadId, UploadSessionStatus.UPLOADING, claimedAtNanos, timeoutSeconds);
+                throw ex;
+            }
         } catch (RuntimeException ex) {
-            sessionMapper.compareAndSetStatus(
-                    uploadId, UploadSessionStatus.COMPLETING, UploadSessionStatus.UPLOADING);
+            transitionOwnedCompletingIfStillValid(
+                    uploadId, UploadSessionStatus.UPLOADING, claimedAtNanos, timeoutSeconds);
             throw ex;
         }
 
-        AudioUploadSession completedSession = session;
-        boolean bound = Boolean.TRUE.equals(transactionTemplate.execute(txStatus -> {
-            int updated = interviewRecordMapper.update(
-                    null,
-                    Wrappers.<InterviewRecord>lambdaUpdate()
-                            .eq(InterviewRecord::getId, interviewId)
-                            .eq(InterviewRecord::getDeleted, false)
-                            .eq(InterviewRecord::getAnalysisStatus, AnalysisStatus.PENDING)
-                            .set(InterviewRecord::getOriginalAudioKey, completedSession.getObjectKey())
-                            .set(InterviewRecord::getNormalizedAudioKey, null)
-                            .set(InterviewRecord::getAudioDurationMs, null)
-                            .set(InterviewRecord::getAudioFileSize, completedSession.getFileSize())
-                            .set(InterviewRecord::getAudioMd5, completedSession.getFileMd5())
-                            .set(InterviewRecord::getLastErrorMessage, null));
-            if (updated == 0) {
-                return false;
+        if (!alreadyMergedInOss) {
+            try {
+                audioStorageService.completeMultipartUpload(session.getObjectKey(), uploadId, validatedParts);
+            } catch (RuntimeException ex) {
+                boolean exists;
+                try {
+                    exists = audioStorageService.doesObjectExist(session.getObjectKey());
+                } catch (RuntimeException probeEx) {
+                    log.warn("Probe doesObjectExist failed after completeMultipartUpload error for uploadId={}, objectKey={}; "
+                            + "keeping session in COMPLETING: {}",
+                            uploadId, session.getObjectKey(), probeEx.getMessage());
+                    throw ex;
+                }
+                if (!exists) {
+                    log.warn("completeMultipartUpload failed and object not yet confirmed for uploadId={}, objectKey={}; "
+                            + "keeping session in COMPLETING for delayed recovery: {}",
+                            uploadId, session.getObjectKey(), ex.getMessage());
+                    throw ex;
+                }
+                log.info("completeMultipartUpload threw {}, but OSS object {} exists; proceeding to bind",
+                        ex.getClass().getSimpleName(), session.getObjectKey());
             }
-            sessionMapper.markCompleted(uploadId, LocalDateTime.now());
-            return true;
-        }));
+        }
 
-        if (!bound) {
-            audioStorageService.deleteIfExists(completedSession.getObjectKey());
+        BindOutcome bindOutcome = bindObjectAndMarkSession(session);
+        if (bindOutcome == BindOutcome.BOUND) {
+            return dispatchBoundUploadIdempotently(interviewId, session.getObjectKey());
+        }
+        if (bindOutcome == BindOutcome.ALREADY_BOUND_SAME_OBJECT) {
+            return buildIdempotentAccepted(interviewId);
+        }
+        if (bindOutcome == BindOutcome.INCONSISTENT_BOUND_SESSION) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "上传会话状态异常，请稍后重试");
+        }
+        if (bindOutcome == BindOutcome.UNBOUND_NEEDS_DELETE) {
+            audioStorageService.deleteIfExists(session.getObjectKey());
             sessionMapper.compareAndSetStatus(
                     uploadId, UploadSessionStatus.COMPLETING, UploadSessionStatus.ABORTED);
             throw new BusinessException(ErrorCode.INVALID_STATE, "档案已删除或状态已变更");
         }
 
-        Long jobId = analysisDispatcher.dispatchTranscribeAndProofread(interviewId);
-        return new JobAccepted(jobId, AnalysisStatus.TRANSCODING);
+        AudioUploadSession latestSession = sessionMapper.findByInterviewIdAndUploadId(interviewId, uploadId);
+        InterviewRecord latestRecord = interviewRecordMapper.selectById(interviewId);
+        if (latestSession != null
+                && latestSession.getStatus() == UploadSessionStatus.COMPLETED
+                && latestRecord != null
+                && !Boolean.TRUE.equals(latestRecord.getDeleted())
+                && session.getObjectKey().equals(latestRecord.getOriginalAudioKey())) {
+            return buildIdempotentAccepted(interviewId);
+        }
+        if (latestSession != null && latestSession.getStatus() == UploadSessionStatus.UPLOADING) {
+            // F2 defense-in-depth: if session was unexpectedly rolled back to UPLOADING after OSS merge succeeded,
+            // reclaim COMPLETING and converge binding or cleanup so the merged object is never orphaned.
+            if (sessionMapper.compareAndSetStatus(
+                    uploadId, UploadSessionStatus.UPLOADING, UploadSessionStatus.COMPLETING) == 1) {
+                CompletingRecoveryResult recovery = recoverConfirmedMergedObject(session);
+                if (recovery == CompletingRecoveryResult.COMPLETED) {
+                    return buildIdempotentAccepted(interviewId);
+                }
+            }
+        }
+        if ((latestRecord == null
+                || Boolean.TRUE.equals(latestRecord.getDeleted())
+                || !session.getObjectKey().equals(latestRecord.getOriginalAudioKey()))
+                && (latestSession == null
+                || latestSession.getStatus() == UploadSessionStatus.ABORTED
+                || latestSession.getStatus() == UploadSessionStatus.EXPIRED)) {
+            safeDeleteObjectIfExists(session.getObjectKey());
+        }
+        throw new BusinessException(ErrorCode.INVALID_STATE, "档案已删除或上传会话状态已变更");
     }
 
     /**
      * Scan and recover all upload sessions stuck in COMPLETING beyond completingTimeout.
      */
     public int recoverStuckCompletingSessions() {
-        Duration timeout = ossProperties.getCompletingTimeout() != null
-                ? ossProperties.getCompletingTimeout()
-                : Duration.ofMinutes(2);
-        LocalDateTime cutoff = LocalDateTime.now().minus(timeout);
+        LocalDateTime cutoff = LocalDateTime.now().minus(resolveCompletingTimeout());
         List<AudioUploadSession> stuckSessions = sessionMapper.findStuckCompletingSessions(cutoff);
         if (stuckSessions == null || stuckSessions.isEmpty()) {
             return 0;
@@ -311,8 +516,10 @@ public class MultipartAudioUploadService {
         int recovered = 0;
         for (AudioUploadSession session : stuckSessions) {
             try {
-                recoverStuckCompletingSession(session);
-                recovered++;
+                CompletingRecoveryResult result = recoverStuckCompletingSessionInternal(session);
+                if (result != CompletingRecoveryResult.STILL_PENDING) {
+                    recovered++;
+                }
             } catch (Exception ex) {
                 log.warn("Failed to recover stuck COMPLETING upload session {}: {}",
                         session.getUploadId(), ex.getMessage());
@@ -325,56 +532,238 @@ public class MultipartAudioUploadService {
      * Recover a session stuck in COMPLETING state beyond completingTimeout.
      *
      * @return true if the merged OSS object exists and session was compensated to COMPLETED;
-     *         false if object does not exist and session was rolled back to UPLOADING.
+     *         false otherwise (rolled back to UPLOADING or terminated as EXPIRED/ABORTED).
      */
     public boolean recoverStuckCompletingSession(AudioUploadSession session) {
+        return recoverStuckCompletingSessionInternal(session) == CompletingRecoveryResult.COMPLETED;
+    }
+
+    private CompletingRecoveryResult recoverStuckCompletingSessionInternal(AudioUploadSession session) {
+        LocalDateTime now = LocalDateTime.now();
+        if (session == null || !isCompletingTimedOut(session, now)) {
+            return CompletingRecoveryResult.STILL_PENDING;
+        }
+        long timeoutSeconds = resolveCompletingTimeoutSeconds();
+
         boolean exists = audioStorageService.doesObjectExist(session.getObjectKey());
-        if (!exists) {
-            sessionMapper.compareAndSetStatus(
-                    session.getUploadId(), UploadSessionStatus.COMPLETING, UploadSessionStatus.UPLOADING);
-            log.info("Rolled back stuck COMPLETING upload session {} (interviewId={}) to UPLOADING",
-                    session.getUploadId(), session.getInterviewId());
-            return false;
+        if (exists) {
+            return recoverConfirmedMergedObject(session);
         }
 
-        transactionTemplate.executeWithoutResult(txStatus -> {
-            sessionMapper.markCompleted(session.getUploadId(), LocalDateTime.now());
-            InterviewRecord record = interviewRecordMapper.selectById(session.getInterviewId());
+        InterviewRecord record = interviewRecordMapper.selectById(session.getInterviewId());
+        if (record == null
+                || Boolean.TRUE.equals(record.getDeleted())
+                || hasText(record.getOriginalAudioKey())
+                || (record.getAnalysisStatus() != null && record.getAnalysisStatus() != AnalysisStatus.PENDING)) {
             if (record != null
                     && !Boolean.TRUE.equals(record.getDeleted())
-                    && !hasText(record.getOriginalAudioKey())) {
-                interviewRecordMapper.update(
-                        null,
-                        Wrappers.<InterviewRecord>lambdaUpdate()
-                                .eq(InterviewRecord::getId, session.getInterviewId())
-                                .eq(InterviewRecord::getDeleted, false)
-                                .isNull(InterviewRecord::getOriginalAudioKey)
-                                .set(InterviewRecord::getOriginalAudioKey, session.getObjectKey())
-                                .set(InterviewRecord::getNormalizedAudioKey, null)
-                                .set(InterviewRecord::getAudioDurationMs, null)
-                                .set(InterviewRecord::getAudioFileSize, session.getFileSize())
-                                .set(InterviewRecord::getAudioMd5, session.getFileMd5())
-                                .set(InterviewRecord::getLastErrorMessage, null));
+                    && session.getObjectKey().equals(record.getOriginalAudioKey())) {
+                return recoverConfirmedMergedObject(session);
             }
-        });
+            // B1 + F3: Acquire timed-out DB ownership BEFORE destructive OSS abort/delete so a stale snapshot
+            // can never interfere with a fresh COMPLETING attempt. Then abort + clean any late-merged object.
+            int aborted = sessionMapper.compareAndSetCompletingIfTimedOut(
+                    session.getUploadId(), UploadSessionStatus.ABORTED, timeoutSeconds);
+            if (aborted == 1) {
+                safeAbortMultipartUpload(session.getObjectKey(), session.getUploadId());
+                cleanupUnboundLateObjectIfExists(session.getInterviewId(), session.getObjectKey());
+                log.info("Aborted stuck COMPLETING upload session {} (interviewId={}) because interview is deleted or already bound",
+                        session.getUploadId(), session.getInterviewId());
+                return CompletingRecoveryResult.EXPIRED_OR_ABORTED;
+            }
+            return CompletingRecoveryResult.STILL_PENDING;
+        }
 
-        InterviewRecord latest = interviewRecordMapper.selectById(session.getInterviewId());
+        try {
+            audioStorageService.listUploadedParts(session.getObjectKey(), session.getUploadId());
+        } catch (OSSException ex) {
+            if (isNoSuchUpload(ex)) {
+                if (audioStorageService.doesObjectExist(session.getObjectKey())) {
+                    return recoverConfirmedMergedObject(session);
+                }
+                int expired = sessionMapper.compareAndSetCompletingIfTimedOut(
+                        session.getUploadId(), UploadSessionStatus.EXPIRED, timeoutSeconds);
+                if (expired == 1) {
+                    cleanupUnboundLateObjectIfExists(session.getInterviewId(), session.getObjectKey());
+                    log.info("Expired stuck COMPLETING upload session {} (interviewId={}) after OSS confirmed NoSuchUpload",
+                            session.getUploadId(), session.getInterviewId());
+                    return CompletingRecoveryResult.EXPIRED_OR_ABORTED;
+                }
+                return CompletingRecoveryResult.STILL_PENDING;
+            }
+            throw ex;
+        }
+
+        if (isExpired(session, LocalDateTime.now())) {
+            // B1 + F3: Acquire atomic DB ownership (timed-out COMPLETING AND expired in DB clock)
+            // BEFORE calling OSS abortMultipartUpload so a stale recovery thread can never abort a fresh C2.
+            int expired = sessionMapper.expireTimedOutCompletingSession(session.getUploadId(), timeoutSeconds);
+            if (expired == 1) {
+                safeAbortMultipartUpload(session.getObjectKey(), session.getUploadId());
+                cleanupUnboundLateObjectIfExists(session.getInterviewId(), session.getObjectKey());
+                log.info("Expired timed-out COMPLETING upload session {} (interviewId={}) beyond session TTL",
+                        session.getUploadId(), session.getInterviewId());
+                return CompletingRecoveryResult.EXPIRED_OR_ABORTED;
+            }
+            return CompletingRecoveryResult.STILL_PENDING;
+        }
+
+        // F2: Guard rollback with DB-side timeout predicate so a stale recovery thread cannot roll back a fresh COMPLETING attempt.
+        int rolledBack = sessionMapper.compareAndSetCompletingIfTimedOut(
+                session.getUploadId(), UploadSessionStatus.UPLOADING, timeoutSeconds);
+        if (rolledBack == 1) {
+            log.info("Rolled back stuck COMPLETING upload session {} (interviewId={}) to UPLOADING",
+                    session.getUploadId(), session.getInterviewId());
+            return CompletingRecoveryResult.ROLLED_BACK_TO_UPLOADING;
+        }
+        return CompletingRecoveryResult.STILL_PENDING;
+    }
+
+    private CompletingRecoveryResult recoverConfirmedMergedObject(AudioUploadSession session) {
+        BindOutcome bindOutcome = bindObjectAndMarkSession(session);
+        if (bindOutcome == BindOutcome.BOUND || bindOutcome == BindOutcome.ALREADY_BOUND_SAME_OBJECT) {
+            dispatchPendingInterviewIfNeeded(session.getInterviewId());
+            log.info("Compensated stuck COMPLETING upload session {} (interviewId={}) to COMPLETED",
+                    session.getUploadId(), session.getInterviewId());
+            return CompletingRecoveryResult.COMPLETED;
+        }
+        if (bindOutcome == BindOutcome.INCONSISTENT_BOUND_SESSION) {
+            return CompletingRecoveryResult.STILL_PENDING;
+        }
+        if (bindOutcome == BindOutcome.UNBOUND_NEEDS_DELETE) {
+            audioStorageService.deleteIfExists(session.getObjectKey());
+            int aborted = sessionMapper.compareAndSetStatus(
+                    session.getUploadId(), UploadSessionStatus.COMPLETING, UploadSessionStatus.ABORTED);
+            log.info("Deleted unbound merged OSS object {} and aborted upload session {} (cas={})",
+                    session.getObjectKey(), session.getUploadId(), aborted);
+            return CompletingRecoveryResult.EXPIRED_OR_ABORTED;
+        }
+
+        AudioUploadSession latestSession = sessionMapper.findByInterviewIdAndUploadId(
+                session.getInterviewId(), session.getUploadId());
+        InterviewRecord latestRecord = interviewRecordMapper.selectById(session.getInterviewId());
+        if (latestSession != null
+                && latestSession.getStatus() == UploadSessionStatus.COMPLETED
+                && latestRecord != null
+                && !Boolean.TRUE.equals(latestRecord.getDeleted())
+                && session.getObjectKey().equals(latestRecord.getOriginalAudioKey())) {
+            dispatchPendingInterviewIfNeeded(session.getInterviewId());
+            return CompletingRecoveryResult.COMPLETED;
+        }
+        if (latestSession != null && latestSession.getStatus() == UploadSessionStatus.UPLOADING) {
+            // Reclaim unexpectedly rolled-back UPLOADING session so confirmed merged OSS object converges immediately.
+            if (sessionMapper.compareAndSetStatus(
+                    session.getUploadId(), UploadSessionStatus.UPLOADING, UploadSessionStatus.COMPLETING) == 1) {
+                BindOutcome retryOutcome = bindObjectAndMarkSession(session);
+                if (retryOutcome == BindOutcome.BOUND || retryOutcome == BindOutcome.ALREADY_BOUND_SAME_OBJECT) {
+                    dispatchPendingInterviewIfNeeded(session.getInterviewId());
+                    return CompletingRecoveryResult.COMPLETED;
+                }
+                if (retryOutcome == BindOutcome.UNBOUND_NEEDS_DELETE) {
+                    audioStorageService.deleteIfExists(session.getObjectKey());
+                    sessionMapper.compareAndSetStatus(
+                            session.getUploadId(), UploadSessionStatus.COMPLETING, UploadSessionStatus.ABORTED);
+                    return CompletingRecoveryResult.EXPIRED_OR_ABORTED;
+                }
+            }
+            return CompletingRecoveryResult.STILL_PENDING;
+        }
+        if ((latestRecord == null
+                || Boolean.TRUE.equals(latestRecord.getDeleted())
+                || !session.getObjectKey().equals(latestRecord.getOriginalAudioKey()))
+                && (latestSession == null
+                || latestSession.getStatus() == UploadSessionStatus.ABORTED
+                || latestSession.getStatus() == UploadSessionStatus.EXPIRED)) {
+            safeDeleteObjectIfExists(session.getObjectKey());
+            return CompletingRecoveryResult.EXPIRED_OR_ABORTED;
+        }
+        return CompletingRecoveryResult.STILL_PENDING;
+    }
+
+    private BindOutcome bindObjectAndMarkSession(AudioUploadSession session) {
+        return transactionTemplate.execute(txStatus -> {
+            int updated = interviewRecordMapper.update(
+                    null,
+                    Wrappers.<InterviewRecord>lambdaUpdate()
+                            .eq(InterviewRecord::getId, session.getInterviewId())
+                            .eq(InterviewRecord::getDeleted, false)
+                            .eq(InterviewRecord::getAnalysisStatus, AnalysisStatus.PENDING)
+                            .isNull(InterviewRecord::getOriginalAudioKey)
+                            .set(InterviewRecord::getOriginalAudioKey, session.getObjectKey())
+                            .set(InterviewRecord::getNormalizedAudioKey, null)
+                            .set(InterviewRecord::getAudioDurationMs, null)
+                            .set(InterviewRecord::getAudioFileSize, session.getFileSize())
+                            .set(InterviewRecord::getAudioMd5, session.getFileMd5())
+                            .set(InterviewRecord::getLastErrorMessage, null));
+            if (updated == 1) {
+                int marked = sessionMapper.markCompleted(session.getUploadId(), LocalDateTime.now());
+                if (marked == 1) {
+                    return BindOutcome.BOUND;
+                }
+                txStatus.setRollbackOnly();
+                return BindOutcome.SESSION_LOST;
+            }
+
+            // Explicit current-read lock (preserving global lock order: interview_record -> audio_upload_session)
+            // so REPEATABLE READ snapshots can never misclassify binding ownership.
+            InterviewRecord current = sessionMapper.lockInterviewRecordForUpdate(session.getInterviewId());
+            if (current != null
+                    && !Boolean.TRUE.equals(current.getDeleted())
+                    && session.getObjectKey().equals(current.getOriginalAudioKey())) {
+                int marked = sessionMapper.markCompleted(session.getUploadId(), LocalDateTime.now());
+                if (marked == 1) {
+                    return BindOutcome.ALREADY_BOUND_SAME_OBJECT;
+                }
+                AudioUploadSession currentSession = sessionMapper.findByInterviewIdAndUploadIdForUpdate(
+                        session.getInterviewId(), session.getUploadId());
+                if (currentSession != null && currentSession.getStatus() == UploadSessionStatus.COMPLETED) {
+                    return BindOutcome.ALREADY_BOUND_SAME_OBJECT;
+                }
+                log.error("Inconsistent upload session state: interviewId={} bound objectKey={}, "
+                        + "but session uploadId={} has status={}",
+                        session.getInterviewId(), session.getObjectKey(), session.getUploadId(),
+                        currentSession != null ? currentSession.getStatus() : null);
+                return BindOutcome.INCONSISTENT_BOUND_SESSION;
+            }
+            return BindOutcome.UNBOUND_NEEDS_DELETE;
+        });
+    }
+
+    private JobAccepted dispatchBoundUploadIdempotently(Long interviewId, String boundObjectKey) {
+        try {
+            Long jobId = analysisDispatcher.dispatchTranscribeAndProofread(interviewId);
+            return new JobAccepted(jobId, AnalysisStatus.TRANSCODING);
+        } catch (BusinessException ex) {
+            if (ex.getErrorCode() == ErrorCode.INVALID_STATE) {
+                InterviewRecord latest = interviewRecordMapper.selectById(interviewId);
+                if (latest != null
+                        && !Boolean.TRUE.equals(latest.getDeleted())
+                        && boundObjectKey.equals(latest.getOriginalAudioKey())
+                        && latest.getAnalysisStatus() != null
+                        && latest.getAnalysisStatus() != AnalysisStatus.PENDING) {
+                    log.info("StageOne already dispatched concurrently for interviewId={} after binding {}",
+                            interviewId, boundObjectKey);
+                    return buildIdempotentAccepted(interviewId);
+                }
+            }
+            throw ex;
+        }
+    }
+
+    private void dispatchPendingInterviewIfNeeded(Long interviewId) {
+        InterviewRecord latest = interviewRecordMapper.selectById(interviewId);
         if (latest != null
                 && !Boolean.TRUE.equals(latest.getDeleted())
                 && latest.getAnalysisStatus() == AnalysisStatus.PENDING) {
             try {
-                analysisDispatcher.dispatchTranscribeAndProofread(session.getInterviewId());
+                analysisDispatcher.dispatchTranscribeAndProofread(interviewId);
             } catch (BusinessException ex) {
                 if (ex.getErrorCode() != ErrorCode.INVALID_STATE) {
                     throw ex;
                 }
-                log.info("StageOne already dispatched for interviewId={} during upload recovery",
-                        session.getInterviewId());
+                log.info("StageOne already dispatched for interviewId={} during upload recovery", interviewId);
             }
         }
-        log.info("Compensated stuck COMPLETING upload session {} (interviewId={}) to COMPLETED",
-                session.getUploadId(), session.getInterviewId());
-        return true;
     }
 
     private JobAccepted buildIdempotentAccepted(Long interviewId) {
@@ -395,11 +784,13 @@ public class MultipartAudioUploadService {
                         .eq(AnalysisJob::getInterviewId, interviewId)
                         .orderByDesc(AnalysisJob::getId)
                         .last("LIMIT 1"));
-        Long jobId = latestJob != null ? latestJob.getId() : null;
+        if (latestJob == null || latestJob.getId() == null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "分析任务尚未就绪，请稍后重试");
+        }
         AnalysisStatus status = latest.getAnalysisStatus() != null
                 ? latest.getAnalysisStatus()
                 : AnalysisStatus.TRANSCODING;
-        return new JobAccepted(jobId, status);
+        return new JobAccepted(latestJob.getId(), status);
     }
 
     private List<UploadedPartInfo> validateParts(
@@ -452,16 +843,147 @@ public class MultipartAudioUploadService {
         return fileSize - (long) (totalParts - 1) * partSize;
     }
 
-    private void expireSessionAndAbort(AudioUploadSession session) {
-        sessionMapper.compareAndSetStatus(
+    private boolean expireSessionAndAbort(AudioUploadSession session) {
+        int updated = sessionMapper.compareAndSetStatus(
                 session.getUploadId(), UploadSessionStatus.UPLOADING, UploadSessionStatus.EXPIRED);
-        safeAbortMultipartUpload(session.getObjectKey(), session.getUploadId());
+        if (updated == 1) {
+            safeAbortMultipartUpload(session.getObjectKey(), session.getUploadId());
+            cleanupUnboundLateObjectIfExists(session.getInterviewId(), session.getObjectKey());
+            return true;
+        }
+        return false;
     }
 
-    private void abortSession(AudioUploadSession session) {
-        sessionMapper.compareAndSetStatus(
+    private boolean abortSession(AudioUploadSession session) {
+        int updated = sessionMapper.compareAndSetStatus(
                 session.getUploadId(), UploadSessionStatus.UPLOADING, UploadSessionStatus.ABORTED);
-        safeAbortMultipartUpload(session.getObjectKey(), session.getUploadId());
+        if (updated == 1) {
+            safeAbortMultipartUpload(session.getObjectKey(), session.getUploadId());
+            cleanupUnboundLateObjectIfExists(session.getInterviewId(), session.getObjectKey());
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * F1 defense: if an earlier timed-out merge completed late in OSS right before abort/expire,
+     * abortMultipartUpload silently receives NoSuchUpload. Verify object absence and delete it
+     * only after confirming the interview does not reference this key.
+     */
+    private void cleanupUnboundLateObjectIfExists(Long interviewId, String objectKey) {
+        try {
+            if (!audioStorageService.doesObjectExist(objectKey)) {
+                return;
+            }
+            InterviewRecord latest = interviewRecordMapper.selectById(interviewId);
+            if (latest != null
+                    && !Boolean.TRUE.equals(latest.getDeleted())
+                    && objectKey.equals(latest.getOriginalAudioKey())) {
+                return;
+            }
+            audioStorageService.deleteIfExists(objectKey);
+            log.info("Deleted late-merged unbound OSS object {} for interviewId={}", objectKey, interviewId);
+        } catch (RuntimeException ex) {
+            log.warn("Best-effort cleanup check for late-merged objectKey={} failed: {}", objectKey, ex.getMessage());
+        }
+    }
+
+    /**
+     * B2: Only abort the freshly created OSS multipart upload when a locked current-read proves
+     * the original insert transaction cannot possibly have committed or commit later.
+     */
+    private boolean canSafelyAbortUncommittedInit(Long interviewId, String uploadId) {
+        try {
+            return Boolean.TRUE.equals(transactionTemplate.execute(txStatus -> {
+                InterviewRecord locked = sessionMapper.lockInterviewRecordForUpdate(interviewId);
+                if (locked == null
+                        || Boolean.TRUE.equals(locked.getDeleted())
+                        || hasText(locked.getOriginalAudioKey())
+                        || (locked.getAnalysisStatus() != null && locked.getAnalysisStatus() != AnalysisStatus.PENDING)) {
+                    return true;
+                }
+                AudioUploadSession active = sessionMapper.findActiveByInterviewId(interviewId);
+                if (active != null && !uploadId.equals(active.getUploadId())) {
+                    return true;
+                }
+                // Interview is still PENDING+NULL and no other active session exists; original insert may still be in flight.
+                return false;
+            }));
+        } catch (RuntimeException ex) {
+            log.warn("Failed to lock interviewId={} for uncommitted init verification (uploadId={}): {}",
+                    interviewId, uploadId, ex.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * B1: Only roll back or expire a COMPLETING session from the originating complete() request
+     * while it is strictly inside its local ownership window (before any timeout recovery could reclaim it),
+     * AND enforce the matching non-timed-out DB predicate.
+     */
+    private void transitionOwnedCompletingIfStillValid(
+            String uploadId,
+            UploadSessionStatus targetStatus,
+            long claimedAtNanos,
+            long timeoutSeconds) {
+        if (!isWithinOwnerWindow(claimedAtNanos, timeoutSeconds)) {
+            log.warn("Skipped {} transition for uploadId={}: local ownership window elapsed; deferring to recovery",
+                    targetStatus, uploadId);
+            return;
+        }
+        int updated = sessionMapper.compareAndSetCompletingIfNotTimedOut(uploadId, targetStatus, timeoutSeconds);
+        if (updated == 0) {
+            log.warn("Skipped {} transition for uploadId={}: COMPLETING ownership already moved",
+                    targetStatus, uploadId);
+        }
+    }
+
+    private boolean isWithinOwnerWindow(long claimedAtNanos, long timeoutSeconds) {
+        long ownerWindowSeconds = timeoutSeconds > OWNER_WINDOW_SAFETY_MARGIN_SECONDS * 2
+                ? timeoutSeconds - OWNER_WINDOW_SAFETY_MARGIN_SECONDS
+                : Math.max(1L, timeoutSeconds / 2);
+        long elapsedNanos = Math.max(0L, nanoTimeSupplier.getAsLong() - claimedAtNanos);
+        return elapsedNanos < Duration.ofSeconds(ownerWindowSeconds).toNanos();
+    }
+
+    private Duration resolveCompletingTimeout() {
+        return Duration.ofSeconds(resolveCompletingTimeoutSeconds());
+    }
+
+    private long resolveCompletingTimeoutSeconds() {
+        Duration configured = ossProperties.getCompletingTimeout();
+        if (configured == null || configured.isZero() || configured.isNegative()) {
+            return DEFAULT_COMPLETING_TIMEOUT_SECONDS;
+        }
+        return Math.max(MIN_COMPLETING_TIMEOUT_SECONDS, configured.getSeconds());
+    }
+
+    private void checkSessionDidNotComplete(Long interviewId, String uploadId) {
+        AudioUploadSession latest = sessionMapper.findByInterviewIdAndUploadId(interviewId, uploadId);
+        if (latest != null && latest.getStatus() == UploadSessionStatus.COMPLETED) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "音频已完成合并，无需重复上传");
+        }
+    }
+
+    private InterviewRecord requireUploadableInterview(Long interviewId) {
+        InterviewRecord record = interviewService.requireActiveInterview(interviewId);
+        if ((record.getAnalysisStatus() != null && record.getAnalysisStatus() != AnalysisStatus.PENDING)
+                || hasText(record.getOriginalAudioKey())) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "当前档案状态不允许上传音频");
+        }
+        return record;
+    }
+
+    private void safeDeleteObjectIfExists(String objectKey) {
+        try {
+            audioStorageService.deleteIfExists(objectKey);
+        } catch (RuntimeException ex) {
+            log.warn("Best-effort deleteIfExists failed for objectKey={}: {}", objectKey, ex.getMessage());
+        }
+    }
+
+    private boolean isNoSuchUpload(OSSException ex) {
+        return ex != null && "NoSuchUpload".equals(ex.getErrorCode());
     }
 
     private void safeAbortMultipartUpload(String objectKey, String uploadId) {

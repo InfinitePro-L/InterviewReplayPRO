@@ -7,9 +7,12 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
@@ -27,6 +30,8 @@ import com.interviewreplay.integration.llm.LlmClient;
 import com.interviewreplay.integration.llm.ProofreadResult;
 import com.interviewreplay.integration.media.AudioPreprocessor;
 import com.interviewreplay.integration.media.AudioProcessResult;
+import com.interviewreplay.integration.media.FfmpegAudioPreprocessor;
+import com.interviewreplay.integration.media.MediaProcessingException;
 import com.interviewreplay.integration.storage.AudioStorageService;
 import com.interviewreplay.integration.storage.PresignedUrlResult;
 import java.io.IOException;
@@ -37,10 +42,16 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 
 class StageOneMqConsumerTest {
 
@@ -158,6 +169,390 @@ class StageOneMqConsumerTest {
         assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
         assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
                 .isEqualTo(AnalysisStatus.TRANSCRIBE_FAILED);
+    }
+
+    @Test
+    void corruptedMp3WithRealFfmpegFailsImmediatelyWithoutMqRetry(@TempDir Path tempDir) throws Exception {
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/corrupted.mp3");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+
+        Path corruptedFile = Files.writeString(tempDir.resolve("corrupted.mp3"), "this is not valid mp3 audio");
+        when(storageService.downloadToTempFile(anyString(), anyString())).thenReturn(corruptedFile);
+
+        StageOneExecutor realMediaExecutor = new StageOneExecutor(
+                store,
+                storageService,
+                new FfmpegAudioPreprocessor(new ObjectMapper()),
+                asrClient,
+                llmClient,
+                new OssProperties(),
+                InMemoryPipelineStore.newTransactionManager());
+        realMediaExecutor.setAsrPollingConfig(0L, 5);
+        StageOneMqConsumer realMediaConsumer = new StageOneMqConsumer(store, realMediaExecutor, mqProperties);
+
+        AnalysisJobMessage msg = new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+
+        // Must NOT throw RetryablePipelineException (0 MQ retries); fails deterministically on first attempt.
+        // Even if the same message is redelivered 7 times, it must never re-download or invoke downstream APIs.
+        for (int i = 0; i < 7; i++) {
+            realMediaConsumer.onMessage(msg);
+        }
+
+        verify(storageService, times(1)).downloadToTempFile(anyString(), anyString());
+        verify(storageService, never()).upload(anyString(), any(), anyLong(), anyString());
+        verify(asrClient, never()).submitTask(anyString());
+        verify(llmClient, never()).proofreadTranscript(any());
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
+        assertThat(store.findJobById(job.getId()).getErrorMessage()).contains("音频文件损坏或格式不受支持");
+        assertThat(store.findJobById(job.getId()).getErrorMessage()).doesNotContain(tempDir.toString());
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.TRANSCRIBE_FAILED);
+        assertThat(store.findInterviewById(record.getId()).getLastErrorMessage()).doesNotContain(tempDir.toString());
+        assertThat(Files.exists(corruptedFile)).isFalse();
+    }
+
+    @Test
+    void videoOnlyFileWithRealFfmpegFailsImmediatelyWithoutMqRetry(@TempDir Path tempDir) throws Exception {
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/video-only.mov");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+
+        Path videoOnly = tempDir.resolve("video-only.mov");
+        Process generator = new ProcessBuilder("ffmpeg", "-nostdin", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=64x64:d=1",
+                "-c:v", "mpeg4", videoOnly.toString()).inheritIO().start();
+        assertThat(generator.waitFor()).isZero();
+        when(storageService.downloadToTempFile(anyString(), anyString())).thenReturn(videoOnly);
+
+        StageOneExecutor realMediaExecutor = new StageOneExecutor(
+                store,
+                storageService,
+                new FfmpegAudioPreprocessor(new ObjectMapper()),
+                asrClient,
+                llmClient,
+                new OssProperties(),
+                InMemoryPipelineStore.newTransactionManager());
+        realMediaExecutor.setAsrPollingConfig(0L, 5);
+        StageOneMqConsumer realMediaConsumer = new StageOneMqConsumer(store, realMediaExecutor, mqProperties);
+
+        AnalysisJobMessage msg = new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+        realMediaConsumer.onMessage(msg);
+        realMediaConsumer.onMessage(msg);
+
+        verify(storageService, times(1)).downloadToTempFile(anyString(), anyString());
+        verify(storageService, never()).upload(anyString(), any(), anyLong(), anyString());
+        verify(asrClient, never()).submitTask(anyString());
+        verify(llmClient, never()).proofreadTranscript(any());
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.TRANSCRIBE_FAILED);
+        assertThat(store.findJobById(job.getId()).getErrorMessage()).contains("缺少有效音频流");
+        assertThat(Files.exists(videoOnly)).isFalse();
+    }
+
+    @Test
+    void mediaTimeoutAndProcessKilledFailImmediatelyWithoutMqRetry() throws Exception {
+        for (MediaProcessingException ex : List.of(
+                new MediaProcessingException(
+                        MediaProcessingException.FailureKind.TIMEOUT, "ffmpeg", null, "ffmpeg 执行超时"),
+                new MediaProcessingException(
+                        MediaProcessingException.FailureKind.PROCESS_KILLED, "ffmpeg", 137, "ffmpeg 进程被系统强杀（退出码 137）"))) {
+            InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/heavy.wav");
+            AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+            Path downloaded = Files.createTempFile("stage1-media-nonretry-", ".wav");
+            when(storageService.downloadToTempFile(anyString(), anyString())).thenReturn(downloaded);
+            when(preprocessor.normalizeToMono16kMp3(downloaded)).thenThrow(ex);
+
+            AnalysisJobMessage msg = new AnalysisJobMessage(
+                    job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+            consumer.onMessage(msg);
+            consumer.onMessage(msg);
+
+            assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
+            assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                    .isEqualTo(AnalysisStatus.TRANSCRIBE_FAILED);
+            assertThat(Files.exists(downloaded)).isFalse();
+        }
+        verify(asrClient, never()).submitTask(anyString());
+        verify(llmClient, never()).proofreadTranscript(any());
+    }
+
+    @Test
+    void interruptedMediaExit255RollsBackToQueuedThenRecovers() throws Exception {
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/raw.mp3");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+
+        Path firstDownload = Files.createTempFile("stage1-sigterm-1-", ".mp3");
+        Path secondDownload = Files.createTempFile("stage1-sigterm-2-", ".mp3");
+        Path normalized = Files.createTempFile("stage1-sigterm-norm-", ".mp3");
+        Files.writeString(normalized, "audio");
+
+        when(storageService.downloadToTempFile(anyString(), anyString()))
+                .thenReturn(firstDownload)
+                .thenReturn(secondDownload);
+        when(preprocessor.normalizeToMono16kMp3(any()))
+                .thenThrow(new MediaProcessingException(
+                        MediaProcessingException.FailureKind.INTERRUPTED,
+                        "ffmpeg",
+                        255,
+                        "ffmpeg 进程收到终止信号（退出码 255）"))
+                .thenReturn(new AudioProcessResult(normalized, 12000L, 1, true));
+        when(storageService.generatePresignedUrl(anyString(), any(Duration.class)))
+                .thenReturn(new PresignedUrlResult("https://mock/audio.mp3", OffsetDateTime.now().plusHours(1)));
+        when(asrClient.submitTask(anyString())).thenReturn("asr-task-sigterm");
+        when(asrClient.queryTask("asr-task-sigterm")).thenReturn(new AsrTaskResult(
+                AsrTaskStatus.SUCCEEDED,
+                List.of(new AsrSegment(1, "0", 0L, 1000L, "你好")), null));
+        when(llmClient.proofreadTranscript(any())).thenReturn(new ProofreadResult(List.of(), 10, 5));
+
+        AnalysisJobMessage msg = new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+
+        assertThatThrownBy(() -> consumer.onMessage(msg))
+                .isInstanceOf(RetryablePipelineException.class);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.QUEUED);
+        assertThat(Files.exists(firstDownload)).isFalse();
+
+        consumer.onMessage(msg);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.READY_FOR_EXTRACT);
+    }
+
+    @Test
+    void transientMediaIoErrorRollsBackToQueuedThenRecovers() throws Exception {
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/raw.mp3");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+
+        Path firstDownload = Files.createTempFile("stage1-media-io-1-", ".mp3");
+        Path secondDownload = Files.createTempFile("stage1-media-io-2-", ".mp3");
+        Path normalized = Files.createTempFile("stage1-media-io-norm-", ".mp3");
+        Files.writeString(normalized, "audio");
+
+        when(storageService.downloadToTempFile(anyString(), anyString()))
+                .thenReturn(firstDownload)
+                .thenReturn(secondDownload);
+        when(preprocessor.normalizeToMono16kMp3(any()))
+                .thenThrow(new MediaProcessingException(
+                        MediaProcessingException.FailureKind.TRANSIENT_IO,
+                        "ffmpeg",
+                        null,
+                        "临时磁盘 I/O 繁忙",
+                        new IOException("I/O error")))
+                .thenReturn(new AudioProcessResult(normalized, 12000L, 1, true));
+        when(storageService.generatePresignedUrl(anyString(), any(Duration.class)))
+                .thenReturn(new PresignedUrlResult("https://mock/audio.mp3", OffsetDateTime.now().plusHours(1)));
+        when(asrClient.submitTask(anyString())).thenReturn("asr-task-media-io");
+        when(asrClient.queryTask("asr-task-media-io")).thenReturn(new AsrTaskResult(
+                AsrTaskStatus.SUCCEEDED,
+                List.of(new AsrSegment(1, "0", 0L, 1000L, "你好")), null));
+        when(llmClient.proofreadTranscript(any())).thenReturn(new ProofreadResult(List.of(), 10, 5));
+
+        AnalysisJobMessage msg = new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+
+        assertThatThrownBy(() -> consumer.onMessage(msg))
+                .isInstanceOf(RetryablePipelineException.class);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.QUEUED);
+
+        consumer.onMessage(msg);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.READY_FOR_EXTRACT);
+    }
+
+    @Test
+    void nonRetryableFailureWhenAnotherWorkerAlreadySucceededDoesNotOverwriteTerminalStateAndRollsBackTx() throws Exception {
+        InMemoryPipelineStore spyStore = spy(store);
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/corrupt.mp3");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+        Path downloaded = Files.createTempFile("stage1-mark-fail-", ".mp3");
+
+        when(storageService.downloadToTempFile(anyString(), anyString())).thenReturn(downloaded);
+        when(preprocessor.normalizeToMono16kMp3(downloaded)).thenThrow(
+                new MediaProcessingException(
+                        MediaProcessingException.FailureKind.INVALID_MEDIA, "ffprobe", 1, "音频损坏"));
+        // Simulate another worker completing the job right inside the failure transaction before CAS runs.
+        when(spyStore.markJobFailed(anyLong(), any(), anyString(), any())).thenAnswer(inv -> {
+            store.findJobById(job.getId()).setStatus(JobStatus.SUCCEEDED);
+            store.findInterviewById(record.getId()).setAnalysisStatus(AnalysisStatus.READY_FOR_EXTRACT);
+            return false;
+        });
+
+        AtomicBoolean rolledBack = new AtomicBoolean(false);
+        PlatformTransactionManager trackingTxManager = new AbstractPlatformTransactionManager() {
+            @Override
+            protected Object doGetTransaction() {
+                return new Object();
+            }
+
+            @Override
+            protected void doBegin(Object transaction, TransactionDefinition definition) {
+            }
+
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+            }
+
+            @Override
+            protected void doRollback(DefaultTransactionStatus status) {
+                rolledBack.set(true);
+            }
+        };
+
+        StageOneExecutor spyExecutor = new StageOneExecutor(
+                spyStore, storageService, preprocessor, asrClient, llmClient,
+                new OssProperties(), trackingTxManager);
+        StageOneMqConsumer spyConsumer = new StageOneMqConsumer(spyStore, spyExecutor, mqProperties);
+
+        spyConsumer.onMessage(new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false));
+
+        assertThat(rolledBack.get()).isTrue();
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.READY_FOR_EXTRACT);
+        assertThat(Files.exists(downloaded)).isFalse();
+    }
+
+    @Test
+    void markJobFailedTransientDbExceptionReleasesJobToQueuedAndThrowsRetryableInsteadOfSilentAck() throws Exception {
+        InMemoryPipelineStore spyStore = spy(store);
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/corrupt.mp3");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+        Path downloaded1 = Files.createTempFile("stage1-db-err-1-", ".mp3");
+        Path downloaded2 = Files.createTempFile("stage1-db-err-2-", ".mp3");
+
+        when(storageService.downloadToTempFile(anyString(), anyString()))
+                .thenReturn(downloaded1)
+                .thenReturn(downloaded2);
+        when(preprocessor.normalizeToMono16kMp3(any())).thenThrow(
+                new MediaProcessingException(
+                        MediaProcessingException.FailureKind.INVALID_MEDIA, "ffprobe", 1, "音频文件损坏或格式不受支持"));
+        when(spyStore.markJobFailed(anyLong(), any(), anyString(), any()))
+                .thenThrow(new TransientDataAccessResourceException("db connection blip"))
+                .thenCallRealMethod();
+
+        StageOneExecutor spyExecutor = new StageOneExecutor(
+                spyStore, storageService, preprocessor, asrClient, llmClient,
+                new OssProperties(), InMemoryPipelineStore.newTransactionManager());
+        StageOneMqConsumer spyConsumer = new StageOneMqConsumer(spyStore, spyExecutor, mqProperties);
+
+        AnalysisJobMessage msg = new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+
+        // First attempt hits transient DB blip while persisting FAILED -> releases to QUEUED & throws Retryable (no silent ACK).
+        assertThatThrownBy(() -> spyConsumer.onMessage(msg))
+                .isInstanceOf(RetryablePipelineException.class);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.QUEUED);
+        assertThat(Files.exists(downloaded1)).isFalse();
+
+        // Redelivery after DB recovers persists terminal FAILED cleanly.
+        spyConsumer.onMessage(msg);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.TRANSCRIBE_FAILED);
+        assertThat(Files.exists(downloaded2)).isFalse();
+    }
+
+    @Test
+    void releaseRunningJobToQueuedExceptionPropagatesWithoutSilentAck() throws Exception {
+        InMemoryPipelineStore spyStore = spy(store);
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/raw.mp3");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+        Path downloaded = Files.createTempFile("stage1-release-throw-", ".mp3");
+
+        when(storageService.downloadToTempFile(anyString(), anyString())).thenReturn(downloaded);
+        when(preprocessor.normalizeToMono16kMp3(downloaded)).thenThrow(
+                new MediaProcessingException(
+                        MediaProcessingException.FailureKind.INTERRUPTED, "ffmpeg", 255, "终止信号"));
+        when(spyStore.releaseRunningJobToQueued(anyLong(), any(), anyString()))
+                .thenThrow(new TransientDataAccessResourceException("release failed"));
+
+        StageOneExecutor spyExecutor = new StageOneExecutor(
+                spyStore, storageService, preprocessor, asrClient, llmClient,
+                new OssProperties(), InMemoryPipelineStore.newTransactionManager());
+        StageOneMqConsumer spyConsumer = new StageOneMqConsumer(spyStore, spyExecutor, mqProperties);
+
+        AnalysisJobMessage msg = new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+
+        assertThatThrownBy(() -> spyConsumer.onMessage(msg))
+                .isInstanceOf(TransientDataAccessResourceException.class);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.RUNNING);
+        assertThat(Files.exists(downloaded)).isFalse();
+
+        // While still RUNNING (before lease reaper reclaims), duplicate redelivery must not re-download.
+        spyConsumer.onMessage(msg);
+        verify(storageService, times(1)).downloadToTempFile(anyString(), anyString());
+    }
+
+    @Test
+    void simulatedProcessRestartSkipsFailedCorruptJobAndRecoversInterruptedQueuedJob(@TempDir Path tempDir) throws Exception {
+        // Case A: terminal FAILED corrupt job must NOT re-download after consumer restart.
+        InterviewRecord corruptRecord = saveInterview(AnalysisStatus.TRANSCODING, "audio/corrupt-restart.mp3");
+        AnalysisJob corruptJob = insertJob(corruptRecord.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+        Path corruptFile = Files.writeString(tempDir.resolve("corrupt-restart.mp3"), "bad");
+        when(storageService.downloadToTempFile("audio/corrupt-restart.mp3", ".mp3")).thenReturn(corruptFile);
+
+        StageOneExecutor preRestartRealExecutor = new StageOneExecutor(
+                store, storageService, new FfmpegAudioPreprocessor(new ObjectMapper()),
+                asrClient, llmClient, new OssProperties(), InMemoryPipelineStore.newTransactionManager());
+        StageOneMqConsumer preRestartRealConsumer = new StageOneMqConsumer(store, preRestartRealExecutor, mqProperties);
+
+        AnalysisJobMessage corruptMsg = new AnalysisJobMessage(
+                corruptJob.getId(), corruptRecord.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+        preRestartRealConsumer.onMessage(corruptMsg);
+        assertThat(store.findJobById(corruptJob.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
+
+        // Simulate restart with fresh executor & consumer instances against the same persistent store.
+        StageOneExecutor postRestartRealExecutor = new StageOneExecutor(
+                store, storageService, new FfmpegAudioPreprocessor(new ObjectMapper()),
+                asrClient, llmClient, new OssProperties(), InMemoryPipelineStore.newTransactionManager());
+        StageOneMqConsumer postRestartRealConsumer = new StageOneMqConsumer(store, postRestartRealExecutor, mqProperties);
+        postRestartRealConsumer.onMessage(corruptMsg);
+        verify(storageService, times(1)).downloadToTempFile("audio/corrupt-restart.mp3", ".mp3");
+
+        // Case B: job interrupted by SIGTERM(255) before restart is re-claimed and completed by restarted consumer.
+        InterviewRecord healthyRecord = saveInterview(AnalysisStatus.TRANSCODING, "audio/healthy-restart.mp3");
+        AnalysisJob healthyJob = insertJob(healthyRecord.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+        Path dl1 = Files.createTempFile("stage1-restart-1-", ".mp3");
+        Path dl2 = Files.createTempFile("stage1-restart-2-", ".mp3");
+        Path normalized = Files.createTempFile("stage1-restart-norm-", ".mp3");
+        Files.writeString(normalized, "audio");
+
+        when(storageService.downloadToTempFile("audio/healthy-restart.mp3", ".mp3"))
+                .thenReturn(dl1)
+                .thenReturn(dl2);
+        when(preprocessor.normalizeToMono16kMp3(dl1)).thenThrow(
+                new MediaProcessingException(
+                        MediaProcessingException.FailureKind.INTERRUPTED, "ffmpeg", 255, "ffmpeg 进程收到终止信号（退出码 255）"));
+        when(preprocessor.normalizeToMono16kMp3(dl2)).thenReturn(new AudioProcessResult(normalized, 12000L, 1, true));
+        when(storageService.generatePresignedUrl(anyString(), any(Duration.class)))
+                .thenReturn(new PresignedUrlResult("https://mock/audio.mp3", OffsetDateTime.now().plusHours(1)));
+        when(asrClient.submitTask(anyString())).thenReturn("asr-task-restart");
+        when(asrClient.queryTask("asr-task-restart")).thenReturn(new AsrTaskResult(
+                AsrTaskStatus.SUCCEEDED,
+                List.of(new AsrSegment(1, "0", 0L, 1000L, "你好")), null));
+        when(llmClient.proofreadTranscript(any())).thenReturn(new ProofreadResult(List.of(), 10, 5));
+
+        AnalysisJobMessage healthyMsg = new AnalysisJobMessage(
+                healthyJob.getId(), healthyRecord.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+        assertThatThrownBy(() -> consumer.onMessage(healthyMsg))
+                .isInstanceOf(RetryablePipelineException.class);
+        assertThat(store.findJobById(healthyJob.getId()).getStatus()).isEqualTo(JobStatus.QUEUED);
+
+        StageOneExecutor restartedExecutor = new StageOneExecutor(
+                store, storageService, preprocessor, asrClient, llmClient,
+                new OssProperties(), InMemoryPipelineStore.newTransactionManager());
+        restartedExecutor.setAsrPollingConfig(0L, 5);
+        StageOneMqConsumer restartedConsumer = new StageOneMqConsumer(store, restartedExecutor, mqProperties);
+
+        restartedConsumer.onMessage(healthyMsg);
+        assertThat(store.findJobById(healthyJob.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.findInterviewById(healthyRecord.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.READY_FOR_EXTRACT);
     }
 
     private void stubSuccessfulStageOne() throws IOException {

@@ -2,6 +2,7 @@ package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.integration.ExternalApiException;
+import com.interviewreplay.integration.media.MediaProcessingException;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
@@ -14,9 +15,11 @@ import org.springframework.web.client.ResourceAccessException;
 
 /**
  * Classifies pipeline execution failures into retryable (transient network/5xx/timeout)
- * vs non-retryable (missing file, invalid state/arguments, deleted interview, schema error).
+ * vs non-retryable (invalid media, missing file, invalid state/arguments, deleted interview, schema error).
  */
 public final class PipelineExceptionClassifier {
+
+    private static final int MAX_CAUSE_DEPTH = 10;
 
     private PipelineExceptionClassifier() {
     }
@@ -25,9 +28,16 @@ public final class PipelineExceptionClassifier {
         if (ex == null) {
             return false;
         }
+        // MediaProcessingException (including InvalidAudioMediaException) always takes precedence
+        // over generic IOException wrappers/causes or transient keyword matching.
+        Boolean mediaDecision = findExplicitMediaDecision(ex);
+        if (mediaDecision != null) {
+            return mediaDecision;
+        }
+        // Existing single-pass classification for all non-media exceptions (preserved for compatibility).
         Throwable cursor = ex;
         int depth = 0;
-        while (cursor != null && depth < 10) {
+        while (cursor != null && depth < MAX_CAUSE_DEPTH) {
             if (cursor instanceof RetryablePipelineException) {
                 return true;
             }
@@ -52,10 +62,31 @@ public final class PipelineExceptionClassifier {
             if (msg != null && isTransientMessage(msg)) {
                 return true;
             }
-            cursor = cursor.getCause();
+            Throwable next = cursor.getCause();
+            if (next == cursor) {
+                break;
+            }
+            cursor = next;
             depth++;
         }
         return false;
+    }
+
+    private static Boolean findExplicitMediaDecision(Throwable ex) {
+        Throwable cursor = ex;
+        int depth = 0;
+        while (cursor != null && depth < MAX_CAUSE_DEPTH) {
+            if (cursor instanceof MediaProcessingException mediaEx) {
+                return mediaEx.isRetryable();
+            }
+            Throwable next = cursor.getCause();
+            if (next == cursor) {
+                break;
+            }
+            cursor = next;
+            depth++;
+        }
+        return null;
     }
 
     private static boolean isTransientMessage(String message) {

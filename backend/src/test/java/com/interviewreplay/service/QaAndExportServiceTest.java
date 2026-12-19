@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -13,6 +14,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.interviewreplay.common.AdmissionStage;
+import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.DegreeType;
 import com.interviewreplay.common.ErrorCode;
@@ -91,8 +93,23 @@ class QaAndExportServiceTest {
     }
 
     @Test
+    void listQasAllowsReadingWhileInterviewIsExtracting() {
+        InterviewRecord extracting = sampleRecord();
+        extracting.setAnalysisStatus(AnalysisStatus.EXTRACTING);
+        extracting.setQaCount(1);
+        extracting.setQaManuallyModified(true);
+        when(interviewService.requireActiveInterview(1L)).thenReturn(extracting);
+        when(interviewQaMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(sampleQa(10L)));
+
+        QaList result = qaService.listQas(1L, null);
+
+        assertThat(result.items()).hasSize(1);
+        assertThat(result.qaManuallyModified()).isTrue();
+    }
+
+    @Test
     void createQaResolvesSeqIdTimestampsAndMarksManuallyModified() {
-        when(interviewService.requireActiveInterview(1L)).thenReturn(sampleRecord());
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
 
         TranscriptSegment startSeg = new TranscriptSegment();
         startSeg.setSeqId(10);
@@ -111,6 +128,7 @@ class QaAndExportServiceTest {
             return 1;
         }).when(interviewQaMapper).insert(any(InterviewQa.class));
         when(interviewQaMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(5L);
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
 
         QaItem created = qaService.createQa(1L, new CreateQaRequest(
                 QaCategory.FUNDAMENTALS,
@@ -129,12 +147,13 @@ class QaAndExportServiceTest {
         assertThat(created.startMs()).isEqualTo(65_000L);
         assertThat(created.endMs()).isEqualTo(125_000L);
         assertThat(created.isStarred()).isTrue();
+        verify(interviewRecordMapper).selectActiveByIdForUpdate(1L);
         verify(interviewRecordMapper).update(isNull(), any(LambdaUpdateWrapper.class));
     }
 
     @Test
     void createQaRejectsInvalidSeqRange() {
-        when(interviewService.requireActiveInterview(1L)).thenReturn(sampleRecord());
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
 
         assertThatThrownBy(() -> qaService.createQa(1L, new CreateQaRequest(
                 QaCategory.OTHER, "问题", null, 20, 10, null, null, null, null)))
@@ -145,9 +164,11 @@ class QaAndExportServiceTest {
 
     @Test
     void updateQaAppliesPartialFieldsAndMarksManuallyModified() {
-        when(interviewService.requireActiveInterview(1L)).thenReturn(sampleRecord());
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
         InterviewQa existing = sampleQa(10L);
         when(interviewQaMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(existing);
+        when(interviewQaMapper.updateById(existing)).thenReturn(1);
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
 
         QaItem updated = qaService.updateQa(1L, 10L, new UpdateQaRequest(
                 null, null, null, "补充个人复盘笔记", "```java\n// code\n```", true, MasteryStatus.MASTERED, null));
@@ -156,21 +177,155 @@ class QaAndExportServiceTest {
         assertThat(updated.userReference()).contains("// code");
         assertThat(updated.isStarred()).isTrue();
         assertThat(updated.masteryStatus()).isEqualTo(MasteryStatus.MASTERED);
+        verify(interviewRecordMapper).selectActiveByIdForUpdate(1L);
         verify(interviewQaMapper).updateById(existing);
         verify(interviewRecordMapper).update(isNull(), any(LambdaUpdateWrapper.class));
     }
 
     @Test
     void deleteQaUpdatesCountAndMarksManuallyModified() {
-        when(interviewService.requireActiveInterview(1L)).thenReturn(sampleRecord());
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
         when(interviewQaMapper.delete(any(LambdaQueryWrapper.class))).thenReturn(1);
         when(interviewQaMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(2L);
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
 
         QaDeleted deleted = qaService.deleteQa(1L, 10L);
 
         assertThat(deleted.deleted()).isTrue();
         assertThat(deleted.qaCount()).isEqualTo(2);
+        verify(interviewRecordMapper).selectActiveByIdForUpdate(1L);
         verify(interviewRecordMapper).update(isNull(), any(LambdaUpdateWrapper.class));
+    }
+
+    @Test
+    void createQaRejectsWhenInterviewIsExtracting() {
+        InterviewRecord extracting = sampleRecord();
+        extracting.setAnalysisStatus(AnalysisStatus.EXTRACTING);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(extracting);
+
+        assertThatThrownBy(() -> qaService.createQa(1L, new CreateQaRequest(
+                QaCategory.PROJECT, "并发问题", "摘要", null, null, "笔记", null, false, MasteryStatus.TODO)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_STATE);
+
+        verify(interviewQaMapper, never()).insert(any(InterviewQa.class));
+    }
+
+    @Test
+    void createQaRejectsWhenInterviewDeletedBeforeLock() {
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(null);
+
+        assertThatThrownBy(() -> qaService.createQa(1L, new CreateQaRequest(
+                QaCategory.PROJECT, "已删档案问题", null, null, null, null, null, false, MasteryStatus.TODO)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+
+        verify(interviewQaMapper, never()).insert(any(InterviewQa.class));
+    }
+
+    @Test
+    void updateQaRejectsWhenInterviewIsExtracting() {
+        InterviewRecord extracting = sampleRecord();
+        extracting.setAnalysisStatus(AnalysisStatus.EXTRACTING);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(extracting);
+
+        assertThatThrownBy(() -> qaService.updateQa(1L, 10L, new UpdateQaRequest(
+                null, null, null, "不能被覆盖的新笔记", null, null, null, null)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_STATE);
+
+        verify(interviewQaMapper, never()).updateById(any(InterviewQa.class));
+    }
+
+    @Test
+    void deleteQaRejectsWhenInterviewIsExtracting() {
+        InterviewRecord extracting = sampleRecord();
+        extracting.setAnalysisStatus(AnalysisStatus.EXTRACTING);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(extracting);
+
+        assertThatThrownBy(() -> qaService.deleteQa(1L, 10L))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_STATE);
+
+        verify(interviewQaMapper, never()).delete(any(LambdaQueryWrapper.class));
+    }
+
+    @Test
+    void createQaThrowsInternalErrorWhenQaInsertAffectsZeroRows() {
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
+        when(interviewQaMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+        when(interviewQaMapper.insert(any(InterviewQa.class))).thenReturn(0);
+
+        assertThatThrownBy(() -> qaService.createQa(1L, new CreateQaRequest(
+                QaCategory.PROJECT, "插入返回0行问题", null, null, null, null, null, false, MasteryStatus.TODO)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.INTERNAL_ERROR);
+
+        verify(interviewRecordMapper, never()).update(isNull(), any(LambdaUpdateWrapper.class));
+    }
+
+    @Test
+    void createQaThrowsNotFoundWhenInterviewRecordUpdateAffectsZeroRows() {
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
+        when(interviewQaMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+        when(interviewQaMapper.insert(any(InterviewQa.class))).thenReturn(1);
+        when(interviewQaMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(1L);
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(0);
+
+        assertThatThrownBy(() -> qaService.createQa(1L, new CreateQaRequest(
+                QaCategory.PROJECT, "删档并发问题", null, null, null, null, null, false, MasteryStatus.TODO)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+    }
+
+    @Test
+    void updateQaThrowsNotFoundWhenQaUpdateAffectsZeroRows() {
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
+        InterviewQa existing = sampleQa(10L);
+        when(interviewQaMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(existing);
+        when(interviewQaMapper.updateById(existing)).thenReturn(0);
+
+        assertThatThrownBy(() -> qaService.updateQa(1L, 10L, new UpdateQaRequest(
+                null, null, null, "笔记", null, null, null, null)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+
+        verify(interviewRecordMapper, never()).update(isNull(), any(LambdaUpdateWrapper.class));
+    }
+
+    @Test
+    void updateQaThrowsNotFoundWhenInterviewRecordUpdateAffectsZeroRows() {
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
+        InterviewQa existing = sampleQa(10L);
+        when(interviewQaMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(existing);
+        when(interviewQaMapper.updateById(existing)).thenReturn(1);
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(0);
+
+        assertThatThrownBy(() -> qaService.updateQa(1L, 10L, new UpdateQaRequest(
+                null, null, null, "笔记", null, null, null, null)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+    }
+
+    @Test
+    void deleteQaThrowsNotFoundWhenInterviewRecordUpdateAffectsZeroRows() {
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(sampleRecord());
+        when(interviewQaMapper.delete(any(LambdaQueryWrapper.class))).thenReturn(1);
+        when(interviewQaMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(0);
+
+        assertThatThrownBy(() -> qaService.deleteQa(1L, 10L))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.NOT_FOUND);
     }
 
     @Test

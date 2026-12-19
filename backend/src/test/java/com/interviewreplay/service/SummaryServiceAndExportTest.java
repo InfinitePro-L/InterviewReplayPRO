@@ -349,6 +349,11 @@ class SummaryServiceAndExportTest {
         }
 
         @Override
+        public InterviewRecord lockActiveInterviewForUpdate(Long interviewId) {
+            return findActiveInterview(interviewId);
+        }
+
+        @Override
         public List<TranscriptSegment> listTranscriptSegments(Long interviewId) {
             return segments.getOrDefault(interviewId, List.of());
         }

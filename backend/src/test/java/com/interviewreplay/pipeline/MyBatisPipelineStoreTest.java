@@ -30,6 +30,7 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class MyBatisPipelineStoreTest {
 
@@ -214,5 +215,40 @@ class MyBatisPipelineStoreTest {
         List<AnalysisJob> results = store.findExpiredRunningJobs(LocalDateTime.now(), 20);
         assertThat(results).hasSize(1);
         assertThat(results.getFirst().getId()).isEqualTo(42L);
+    }
+
+    @Test
+    void lockActiveInterviewForUpdateUsesSelectForUpdateQuery() {
+        InterviewRecord expected = new InterviewRecord();
+        expected.setId(55L);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(55L)).thenCallRealMethod();
+        when(interviewRecordMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(expected);
+
+        InterviewRecord locked = store.lockActiveInterviewForUpdate(55L);
+
+        assertThat(locked).isSameAs(expected);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<InterviewRecord>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(interviewRecordMapper).selectOne(captor.capture());
+        assertThat(captor.getValue().getCustomSqlSegment()).contains("FOR UPDATE");
+    }
+
+    @Test
+    void atomicallyReplaceQasRejectsWhenInterviewStatusIsNotExtracting() {
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(0);
+
+        boolean ok = store.atomicallyReplaceQasIfNotDeleted(
+                20L, 60L, 1, 2, List.of(), 100, 50, LocalDateTime.now());
+
+        assertThat(ok).isFalse();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<InterviewRecord>> captor =
+                ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(interviewRecordMapper).update(isNull(), captor.capture());
+        assertThat(captor.getValue().getSqlSegment()).contains("analysis_status");
+        assertThat(captor.getValue().getParamNameValuePairs().values())
+                .contains(AnalysisStatus.EXTRACTING);
+        verify(analysisJobMapper, never()).update(isNull(), any(LambdaUpdateWrapper.class));
     }
 }

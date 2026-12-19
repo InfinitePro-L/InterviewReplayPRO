@@ -2,6 +2,7 @@ package com.interviewreplay.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.interviewreplay.common.AdmissionStage;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.DegreeType;
@@ -24,4 +25,15 @@ public interface InterviewRecordMapper extends BaseMapper<InterviewRecord> {
             @Param("admissionStage") AdmissionStage admissionStage,
             @Param("interviewSubtype") GradInterviewSubtype interviewSubtype,
             @Param("degreeType") DegreeType degreeType);
+
+    /**
+     * Locking read (SELECT ... FOR UPDATE) on an active interview_record row.
+     * Must be invoked inside an active transaction to serialize concurrent writes and dispatch.
+     */
+    default InterviewRecord selectActiveByIdForUpdate(Long id) {
+        return selectOne(Wrappers.<InterviewRecord>lambdaQuery()
+                .eq(InterviewRecord::getId, id)
+                .eq(InterviewRecord::getDeleted, false)
+                .last("FOR UPDATE"));
+    }
 }

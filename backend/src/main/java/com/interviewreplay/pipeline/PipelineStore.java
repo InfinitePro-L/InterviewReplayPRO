@@ -22,6 +22,11 @@ public interface PipelineStore {
 
     InterviewRecord findActiveInterview(Long interviewId);
 
+    /**
+     * Locks the active interview_record row FOR UPDATE within the caller's active transaction.
+     */
+    InterviewRecord lockActiveInterviewForUpdate(Long interviewId);
+
     InterviewRecord findInterviewById(Long interviewId);
 
     boolean isInterviewDeleted(Long interviewId);

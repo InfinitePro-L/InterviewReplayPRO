@@ -125,14 +125,37 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
         }
         AnalysisStatus status = record.getAnalysisStatus();
         if (status == AnalysisStatus.TRANSCRIBE_FAILED) {
-            return dispatchTranscribeAndProofread(interviewId);
+            return dispatchInternal(
+                    interviewId,
+                    EnumSet.of(AnalysisStatus.TRANSCRIBE_FAILED),
+                    AnalysisStatus.TRANSCODING,
+                    JobType.TRANSCRIBE_AND_PROOFREAD,
+                    JobStage.TRANSCODING,
+                    true,
+                    false,
+                    true);
         }
         if (status == AnalysisStatus.PROOFREAD_FAILED) {
-            return dispatchProofreadOnly(interviewId);
+            return dispatchInternal(
+                    interviewId,
+                    EnumSet.of(AnalysisStatus.PROOFREAD_FAILED),
+                    AnalysisStatus.PROOFREADING,
+                    JobType.PROOFREAD_ONLY,
+                    JobStage.PROOFREADING,
+                    false,
+                    false,
+                    true);
         }
         if (status == AnalysisStatus.EXTRACT_FAILED) {
-            // Retrying a failed extraction does not require re-confirming overwrite.
-            return dispatchExtractQa(interviewId, true);
+            return dispatchInternal(
+                    interviewId,
+                    EnumSet.of(AnalysisStatus.EXTRACT_FAILED),
+                    AnalysisStatus.EXTRACTING,
+                    JobType.EXTRACT_QA,
+                    JobStage.EXTRACTING,
+                    false,
+                    true,
+                    false);
         }
         throw new BusinessException(ErrorCode.INVALID_STATE);
     }
@@ -171,7 +194,7 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
             boolean checkOverwriteConfirmation,
             boolean confirmedOverwrite) {
         Long jobId = transactionTemplate.execute(txStatus -> {
-            InterviewRecord record = store.findActiveInterview(interviewId);
+            InterviewRecord record = store.lockActiveInterviewForUpdate(interviewId);
             if (record == null) {
                 throw new BusinessException(ErrorCode.NOT_FOUND);
             }

@@ -154,20 +154,28 @@ class AnalysisPipelineRegressionTest {
         assertThat(preservedQas.get(0).getUserNotes()).isEqualTo("我的重要复盘笔记，绝对不能丢！");
         assertThat(preservedQas.get(0).getIsStarred()).isTrue();
 
-        // 3. Invalid seq_id anchor also fails cleanly without touching old QAs.
+        // 3. EXTRACT_FAILED retry must NOT bypass overwrite confirmation while qaManuallyModified == true.
+        assertThatThrownBy(() -> dispatcher.dispatchRetry(record.getId()))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.OVERWRITE_CONFIRMATION_REQUIRED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.EXTRACT_FAILED);
+
+        // Invalid seq_id anchor after explicit confirmation also fails cleanly without touching old QAs.
         org.mockito.Mockito.doReturn(new QaExtractResult(
                 List.of(new ExtractedQa(QaCategory.FUNDAMENTALS, "非法锚点题", "summary", 1, 999)),
                 100, 50, "stop")).when(llmClient).extractQaList(anyList());
-        Long invalidAnchorJobId = dispatcher.dispatchRetry(record.getId());
+        Long invalidAnchorJobId = dispatcher.dispatchExtractQa(record.getId(), true);
         assertThat(store.findJobById(invalidAnchorJobId).getStatus()).isEqualTo(JobStatus.FAILED);
         assertThat(store.listQas(record.getId())).hasSize(1);
         assertThat(store.listQas(record.getId()).get(0).getUserNotes()).isEqualTo("我的重要复盘笔记，绝对不能丢！");
 
-        // 4. Valid retry atomically replaces QAs and backfills timestamps from seq_id anchors.
+        // 4. Valid confirmed re-extract from EXTRACT_FAILED atomically replaces QAs and backfills timestamps.
         org.mockito.Mockito.doReturn(new QaExtractResult(
                 List.of(new ExtractedQa(QaCategory.FUNDAMENTALS, "谈谈 JVM 垃圾回收", "分代收集与 G1", 1, 2)),
                 320, 120, "stop")).when(llmClient).extractQaList(anyList());
-        Long successJobId = dispatcher.dispatchRetry(record.getId());
+        Long successJobId = dispatcher.dispatchExtractQa(record.getId(), true);
 
         assertThat(store.findJobById(successJobId).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
         InterviewRecord updated = store.findInterviewById(record.getId());
@@ -267,6 +275,75 @@ class AnalysisPipelineRegressionTest {
 
         // Verify Case C: Deleted interview's job marked CANCELLED.
         assertThat(store.findJobById(orphanJob.getId()).getStatus()).isEqualTo(JobStatus.CANCELLED);
+    }
+
+    @Test
+    void dispatchRetryInExtractFailedRequiresOverwriteConfirmationWhenQaManuallyModified() {
+        InterviewRecord record = newInterview(AnalysisStatus.EXTRACT_FAILED);
+        record.setTranscriptVersion(2);
+        record.setQaManuallyModified(true);
+        record.setQaCount(1);
+        store.saveInterview(record);
+        store.seedSegments(record.getId(), sampleSegments(record.getId()));
+
+        InterviewQa existingQa = new InterviewQa();
+        existingQa.setSortOrder(1);
+        existingQa.setCategory(QaCategory.PROJECT);
+        existingQa.setQuestion("已有手动笔记的问题");
+        existingQa.setUserNotes("失败后补充的新笔记，绝不能被重试静默覆盖");
+        existingQa.setIsStarred(true);
+        existingQa.setMasteryStatus(MasteryStatus.ORGANIZED);
+        existingQa.setSource(QaSource.MANUAL);
+        store.seedQas(record.getId(), List.of(existingQa));
+
+        assertThatThrownBy(() -> dispatcher.dispatchRetry(record.getId()))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.OVERWRITE_CONFIRMATION_REQUIRED);
+
+        assertThat(store.getLockActiveInterviewCalls()).isGreaterThan(0);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.EXTRACT_FAILED);
+        assertThat(store.listQas(record.getId())).hasSize(1);
+        assertThat(store.listQas(record.getId()).get(0).getUserNotes())
+                .isEqualTo("失败后补充的新笔记，绝不能被重试静默覆盖");
+    }
+
+    @Test
+    void stageTwoWritebackRefusesOverwriteWhenInterviewStatusIsNoLongerExtracting() {
+        InterviewRecord record = newInterview(AnalysisStatus.READY_FOR_EXTRACT);
+        record.setTranscriptVersion(2);
+        record.setQaCount(1);
+        store.saveInterview(record);
+        store.seedSegments(record.getId(), sampleSegments(record.getId()));
+
+        InterviewQa existingQa = new InterviewQa();
+        existingQa.setSortOrder(1);
+        existingQa.setCategory(QaCategory.PROJECT);
+        existingQa.setQuestion("已有问答");
+        existingQa.setUserNotes("恢复后新增的珍贵笔记");
+        existingQa.setSource(QaSource.MANUAL);
+        store.seedQas(record.getId(), List.of(existingQa));
+
+        when(llmClient.extractQaList(anyList())).thenAnswer(inv -> {
+            // Simulate a mismatched parent status transition (e.g., stale recovery/DLQ flipped to EXTRACT_FAILED)
+            // followed by a manual QA edit before this LLM call finishes.
+            store.updateInterviewStatusIfNotDeleted(
+                    record.getId(), AnalysisStatus.EXTRACT_FAILED, "stale recovery", false);
+            store.findInterviewById(record.getId()).setQaManuallyModified(true);
+            return new QaExtractResult(
+                    List.of(new ExtractedQa(QaCategory.FUNDAMENTALS, "AI 新题", "新回答", 1, 2)),
+                    100, 50, "stop");
+        });
+
+        Long jobId = dispatcher.dispatchExtractQa(record.getId(), true);
+
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.EXTRACT_FAILED);
+        assertThat(store.findInterviewById(record.getId()).getQaManuallyModified()).isTrue();
+        assertThat(store.findJobById(jobId).getStatus()).isNotEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.listQas(record.getId())).hasSize(1);
+        assertThat(store.listQas(record.getId()).get(0).getUserNotes()).isEqualTo("恢复后新增的珍贵笔记");
     }
 
     /**

@@ -6,7 +6,9 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.interviewreplay.common.AnalysisStatus;
+import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.EditSource;
+import com.interviewreplay.common.ErrorCode;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
@@ -20,13 +22,21 @@ import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.entity.TranscriptSegment;
+import com.interviewreplay.entity.dto.CreateQaRequest;
+import com.interviewreplay.entity.dto.UpdateQaRequest;
+import com.interviewreplay.integration.storage.AudioStorageService;
 import com.interviewreplay.mapper.AnalysisJobMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
 import com.interviewreplay.mapper.TranscriptSegmentMapper;
+import com.interviewreplay.service.InterviewCleanupService;
+import com.interviewreplay.service.InterviewService;
+import com.interviewreplay.service.QaService;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -41,12 +51,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -65,6 +78,7 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
     private static AnalysisJobMapper analysisJobMapper;
     private static TranscriptSegmentMapper transcriptSegmentMapper;
     private static InterviewQaMapper interviewQaMapper;
+    private static DataSourceTransactionManager transactionManager;
     private static TransactionTemplate transactionTemplate;
     private static MyBatisPipelineStore store;
     private static boolean mysqlAvailable = false;
@@ -117,7 +131,8 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
         analysisJobMapper = sqlSessionTemplate.getMapper(AnalysisJobMapper.class);
         transcriptSegmentMapper = sqlSessionTemplate.getMapper(TranscriptSegmentMapper.class);
         interviewQaMapper = sqlSessionTemplate.getMapper(InterviewQaMapper.class);
-        transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        transactionManager = new DataSourceTransactionManager(dataSource);
+        transactionTemplate = new TransactionTemplate(transactionManager);
         store = new MyBatisPipelineStore(
                 interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper);
     }
@@ -269,6 +284,8 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
             // Phase 2: Concurrent overwrite (re-extraction replacing 2 old QAs with 3 new QAs)
             List<Long> secondJobIds = new ArrayList<>();
             for (Long iid : interviewIds) {
+                assertThat(store.casTransitionInterview(
+                        iid, AnalysisStatus.COMPLETED, AnalysisStatus.EXTRACTING, null, true)).isTrue();
                 secondJobIds.add(insertTestJob(iid, JobStatus.RUNNING, MqSendStatus.SENT, LocalDateTime.now()));
             }
             jobIds.addAll(secondJobIds);
@@ -357,6 +374,478 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
         } finally {
             pool.shutdownNow();
             cleanupAll(interviewIds, jobIds);
+        }
+    }
+
+    @Test
+    void concurrentQaUpdateAndExtractQaDispatchAreSerializedByForUpdateInRealMySql() throws Exception {
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL QA lock test");
+
+        QaService qaService = new QaService(
+                Mockito.mock(InterviewService.class),
+                interviewRecordMapper,
+                interviewQaMapper,
+                transcriptSegmentMapper);
+        ThreadPoolAnalysisDispatcher dispatcher = new ThreadPoolAnalysisDispatcher(
+                store,
+                runnable -> {
+                    // Keep job QUEUED without running LLM so we assert dispatch transaction exclusivity directly.
+                },
+                Mockito.mock(StageOneExecutor.class),
+                Mockito.mock(StageTwoExecutor.class),
+                transactionManager);
+
+        List<Long> interviewIds = new ArrayList<>();
+        List<Long> jobIds = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            // Deterministic Interleaving A: QA update holds FOR UPDATE lock and pauses before commit;
+            // dispatchExtractQa(false) MUST block on the parent row lock until QA commits, then reject with 40902.
+            Long iidA = insertTestInterview(AnalysisStatus.COMPLETED);
+            interviewIds.add(iidA);
+            InterviewQa seedA = buildQa(iidA, 1, "Q-deterministic-A");
+            seedA.setUserNotes("initial-note-A");
+            interviewQaMapper.insert(seedA);
+
+            CountDownLatch qaUpdatedBeforeCommit = new CountDownLatch(1);
+            CountDownLatch releaseQaCommit = new CountDownLatch(1);
+            CountDownLatch dispatchEnteredLockReadA = new CountDownLatch(1);
+            PipelineStore signaledStoreA = wrapStoreBeforeLockRead(store, dispatchEnteredLockReadA);
+            ThreadPoolAnalysisDispatcher signaledDispatcherA = new ThreadPoolAnalysisDispatcher(
+                    signaledStoreA,
+                    runnable -> { },
+                    Mockito.mock(StageOneExecutor.class),
+                    Mockito.mock(StageTwoExecutor.class),
+                    transactionManager);
+            AtomicBoolean dispatchFinishedBeforeQaCommit = new AtomicBoolean(false);
+            AtomicReference<Throwable> dispatchErrorA = new AtomicReference<>();
+
+            Future<?> qaFutureA = pool.submit(() -> transactionTemplate.executeWithoutResult(status -> {
+                qaService.updateQa(
+                        iidA,
+                        seedA.getId(),
+                        new UpdateQaRequest(null, null, null, "precious-note-A", null, true, null, null));
+                qaUpdatedBeforeCommit.countDown();
+                awaitOrFail(releaseQaCommit, "releaseQaCommit-A");
+            }));
+
+            assertThat(qaUpdatedBeforeCommit.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> dispatchFutureA = pool.submit(() -> {
+                try {
+                    Long jid = signaledDispatcherA.dispatchExtractQa(iidA, false);
+                    jobIds.add(jid);
+                } catch (Throwable ex) {
+                    dispatchErrorA.set(ex);
+                } finally {
+                    if (releaseQaCommit.getCount() > 0) {
+                        dispatchFinishedBeforeQaCommit.set(true);
+                    }
+                }
+            });
+
+            // Wait until competitor thread has actually entered lockActiveInterviewForUpdate, then verify it blocks.
+            assertThat(dispatchEnteredLockReadA.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(150);
+            assertThat(dispatchFinishedBeforeQaCommit.get()).isFalse();
+            releaseQaCommit.countDown();
+
+            qaFutureA.get(10, TimeUnit.SECONDS);
+            dispatchFutureA.get(10, TimeUnit.SECONDS);
+
+            assertThat(dispatchErrorA.get())
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.OVERWRITE_CONFIRMATION_REQUIRED);
+            assertThat(store.findInterviewById(iidA).getAnalysisStatus()).isEqualTo(AnalysisStatus.COMPLETED);
+            assertThat(store.findInterviewById(iidA).getQaManuallyModified()).isTrue();
+            assertThat(interviewQaMapper.selectById(seedA.getId()).getUserNotes()).isEqualTo("precious-note-A");
+
+            // Deterministic Interleaving B: dispatchExtractQa(false) holds FOR UPDATE lock and pauses before commit;
+            // QA update MUST block until dispatch commits EXTRACTING, then reject with 40901.
+            Long iidB = insertTestInterview(AnalysisStatus.COMPLETED);
+            interviewIds.add(iidB);
+            InterviewQa seedB = buildQa(iidB, 1, "Q-deterministic-B");
+            seedB.setUserNotes("initial-note-B");
+            interviewQaMapper.insert(seedB);
+
+            CountDownLatch dispatchInsertedJobBeforeCommit = new CountDownLatch(1);
+            CountDownLatch releaseDispatchCommit = new CountDownLatch(1);
+            CountDownLatch qaEnteredLockReadB = new CountDownLatch(1);
+            PipelineStore pausingStore = wrapStoreWithPostInsertJobPause(
+                    store, dispatchInsertedJobBeforeCommit, releaseDispatchCommit);
+            ThreadPoolAnalysisDispatcher pausingDispatcher = new ThreadPoolAnalysisDispatcher(
+                    pausingStore,
+                    runnable -> { },
+                    Mockito.mock(StageOneExecutor.class),
+                    Mockito.mock(StageTwoExecutor.class),
+                    transactionManager);
+            QaService signaledQaServiceB = new QaService(
+                    Mockito.mock(InterviewService.class),
+                    wrapRecordMapperBeforeLockRead(interviewRecordMapper, qaEnteredLockReadB),
+                    interviewQaMapper,
+                    transcriptSegmentMapper);
+
+            AtomicBoolean qaFinishedBeforeDispatchCommit = new AtomicBoolean(false);
+            AtomicReference<Throwable> qaErrorB = new AtomicReference<>();
+            AtomicReference<Long> dispatchedJobIdB = new AtomicReference<>();
+
+            Future<?> dispatchFutureB = pool.submit(() -> dispatchedJobIdB.set(
+                    pausingDispatcher.dispatchExtractQa(iidB, false)));
+
+            assertThat(dispatchInsertedJobBeforeCommit.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> qaFutureB = pool.submit(() -> {
+                try {
+                    transactionTemplate.executeWithoutResult(status -> signaledQaServiceB.updateQa(
+                            iidB,
+                            seedB.getId(),
+                            new UpdateQaRequest(null, null, null, "must-not-be-lost-B", null, true, null, null)));
+                } catch (Throwable ex) {
+                    qaErrorB.set(ex);
+                } finally {
+                    if (releaseDispatchCommit.getCount() > 0) {
+                        qaFinishedBeforeDispatchCommit.set(true);
+                    }
+                }
+            });
+
+            assertThat(qaEnteredLockReadB.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(150);
+            assertThat(qaFinishedBeforeDispatchCommit.get()).isFalse();
+            releaseDispatchCommit.countDown();
+
+            dispatchFutureB.get(10, TimeUnit.SECONDS);
+            qaFutureB.get(10, TimeUnit.SECONDS);
+            jobIds.add(dispatchedJobIdB.get());
+
+            assertThat(qaErrorB.get())
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.INVALID_STATE);
+            assertThat(store.findInterviewById(iidB).getAnalysisStatus()).isEqualTo(AnalysisStatus.EXTRACTING);
+            assertThat(interviewQaMapper.selectById(seedB.getId()).getUserNotes()).isEqualTo("initial-note-B");
+
+            // Deterministic Interleaving C: EXTRACT_FAILED retry concurrent with QA update.
+            Long iidC = insertTestInterview(AnalysisStatus.EXTRACT_FAILED);
+            interviewIds.add(iidC);
+            InterviewQa seedC = buildQa(iidC, 1, "Q-deterministic-C");
+            seedC.setUserNotes("initial-note-C");
+            interviewQaMapper.insert(seedC);
+
+            CountDownLatch qaLockedC = new CountDownLatch(1);
+            CountDownLatch releaseQaC = new CountDownLatch(1);
+            CountDownLatch retryEnteredLockReadC = new CountDownLatch(1);
+            ThreadPoolAnalysisDispatcher signaledDispatcherC = new ThreadPoolAnalysisDispatcher(
+                    wrapStoreBeforeLockRead(store, retryEnteredLockReadC),
+                    runnable -> { },
+                    Mockito.mock(StageOneExecutor.class),
+                    Mockito.mock(StageTwoExecutor.class),
+                    transactionManager);
+            AtomicReference<Throwable> retryErrorC = new AtomicReference<>();
+
+            Future<?> qaFutureC = pool.submit(() -> transactionTemplate.executeWithoutResult(status -> {
+                qaService.updateQa(
+                        iidC,
+                        seedC.getId(),
+                        new UpdateQaRequest(null, null, null, "retry-race-note-C", null, true, null, null));
+                qaLockedC.countDown();
+                awaitOrFail(releaseQaC, "releaseQaC");
+            }));
+
+            assertThat(qaLockedC.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> retryFutureC = pool.submit(() -> {
+                try {
+                    Long jid = signaledDispatcherC.dispatchRetry(iidC);
+                    jobIds.add(jid);
+                } catch (Throwable ex) {
+                    retryErrorC.set(ex);
+                }
+            });
+
+            assertThat(retryEnteredLockReadC.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(150);
+            releaseQaC.countDown();
+            qaFutureC.get(10, TimeUnit.SECONDS);
+            retryFutureC.get(10, TimeUnit.SECONDS);
+
+            assertThat(retryErrorC.get())
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.OVERWRITE_CONFIRMATION_REQUIRED);
+            assertThat(store.findInterviewById(iidC).getAnalysisStatus()).isEqualTo(AnalysisStatus.EXTRACT_FAILED);
+            assertThat(interviewQaMapper.selectById(seedC.getId()).getUserNotes()).isEqualTo("retry-race-note-C");
+        } finally {
+            pool.shutdownNow();
+            cleanupAll(interviewIds, jobIds);
+        }
+    }
+
+    @Test
+    void concurrentInterviewDeleteAndCreateQaLeavesZeroOrphanQasAndRollsBackInRealMySql() throws Exception {
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL delete/QA test");
+
+        QaService qaService = new QaService(
+                Mockito.mock(InterviewService.class),
+                interviewRecordMapper,
+                interviewQaMapper,
+                transcriptSegmentMapper);
+        InterviewCleanupService cleanupService = new InterviewCleanupService(
+                interviewRecordMapper,
+                analysisJobMapper,
+                transcriptSegmentMapper,
+                interviewQaMapper,
+                Mockito.mock(AudioStorageService.class));
+
+        List<Long> interviewIds = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            // Deterministic Case 1: Delete holds parent lock and pauses before commit; createQa blocks then fails 404.
+            Long iid1 = insertTestInterview(AnalysisStatus.COMPLETED);
+            interviewIds.add(iid1);
+            CountDownLatch deleteLocked = new CountDownLatch(1);
+            CountDownLatch releaseDelete = new CountDownLatch(1);
+            CountDownLatch createEnteredLockRead1 = new CountDownLatch(1);
+            QaService signaledQaService1 = new QaService(
+                    Mockito.mock(InterviewService.class),
+                    wrapRecordMapperBeforeLockRead(interviewRecordMapper, createEnteredLockRead1),
+                    interviewQaMapper,
+                    transcriptSegmentMapper);
+            AtomicReference<Throwable> createError1 = new AtomicReference<>();
+
+            Future<?> deleteFuture1 = pool.submit(() -> {
+                InterviewRecord deleted = transactionTemplate.execute(status -> {
+                    InterviewRecord r = cleanupService.markDeletedAndCancelJobs(iid1);
+                    deleteLocked.countDown();
+                    awaitOrFail(releaseDelete, "releaseDelete-1");
+                    return r;
+                });
+                cleanupService.cleanupDeletedInterview(deleted);
+            });
+
+            assertThat(deleteLocked.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> createFuture1 = pool.submit(() -> {
+                try {
+                    transactionTemplate.executeWithoutResult(status -> signaledQaService1.createQa(
+                            iid1,
+                            new CreateQaRequest(
+                                    QaCategory.PROJECT, "Orphan-1", null, null, null, null, null, false,
+                                    MasteryStatus.TODO)));
+                } catch (Throwable ex) {
+                    createError1.set(ex);
+                }
+            });
+
+            assertThat(createEnteredLockRead1.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(150);
+            releaseDelete.countDown();
+            deleteFuture1.get(10, TimeUnit.SECONDS);
+            createFuture1.get(10, TimeUnit.SECONDS);
+
+            assertThat(createError1.get())
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.NOT_FOUND);
+            assertThat(interviewQaMapper.selectList(
+                    new LambdaQueryWrapper<InterviewQa>().eq(InterviewQa::getInterviewId, iid1))).isEmpty();
+
+            // Deterministic Case 2: createQa holds parent lock and pauses before commit; delete waits, then cleans all QAs.
+            Long iid2 = insertTestInterview(AnalysisStatus.COMPLETED);
+            interviewIds.add(iid2);
+            CountDownLatch createLocked = new CountDownLatch(1);
+            CountDownLatch releaseCreate = new CountDownLatch(1);
+            CountDownLatch deleteEnteredUpdate2 = new CountDownLatch(1);
+            InterviewCleanupService signaledCleanup2 = new InterviewCleanupService(
+                    wrapRecordMapperBeforeUpdate(interviewRecordMapper, deleteEnteredUpdate2),
+                    analysisJobMapper,
+                    transcriptSegmentMapper,
+                    interviewQaMapper,
+                    Mockito.mock(AudioStorageService.class));
+
+            Future<?> createFuture2 = pool.submit(() -> transactionTemplate.executeWithoutResult(status -> {
+                qaService.createQa(
+                        iid2,
+                        new CreateQaRequest(
+                                QaCategory.PROJECT, "Orphan-2", null, null, null, null, null, false,
+                                MasteryStatus.TODO));
+                createLocked.countDown();
+                awaitOrFail(releaseCreate, "releaseCreate-2");
+            }));
+
+            assertThat(createLocked.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> deleteFuture2 = pool.submit(() -> {
+                InterviewRecord deleted = transactionTemplate.execute(
+                        status -> signaledCleanup2.markDeletedAndCancelJobs(iid2));
+                cleanupService.cleanupDeletedInterview(deleted);
+            });
+
+            assertThat(deleteEnteredUpdate2.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(150);
+            releaseCreate.countDown();
+            createFuture2.get(10, TimeUnit.SECONDS);
+            deleteFuture2.get(10, TimeUnit.SECONDS);
+
+            assertThat(store.isInterviewDeleted(iid2)).isTrue();
+            assertThat(interviewQaMapper.selectList(
+                    new LambdaQueryWrapper<InterviewQa>().eq(InterviewQa::getInterviewId, iid2))).isEmpty();
+
+            // Deterministic Case 3: Real InnoDB transaction rollback when parent UPDATE affects 0 rows.
+            Long iid3 = insertTestInterview(AnalysisStatus.COMPLETED);
+            interviewIds.add(iid3);
+            InterviewRecordMapper zeroUpdateRecordMapper = (InterviewRecordMapper) Proxy.newProxyInstance(
+                    InterviewRecordMapper.class.getClassLoader(),
+                    new Class<?>[] {InterviewRecordMapper.class},
+                    (proxy, method, args) -> {
+                        if ("update".equals(method.getName())) {
+                            return 0;
+                        }
+                        try {
+                            return method.invoke(interviewRecordMapper, args);
+                        } catch (InvocationTargetException ex) {
+                            throw ex.getTargetException();
+                        }
+                    });
+            QaService rollbackQaService = new QaService(
+                    Mockito.mock(InterviewService.class),
+                    zeroUpdateRecordMapper,
+                    interviewQaMapper,
+                    transcriptSegmentMapper);
+
+            Throwable rollbackEx = null;
+            try {
+                transactionTemplate.executeWithoutResult(status -> rollbackQaService.createQa(
+                        iid3,
+                        new CreateQaRequest(
+                                QaCategory.PROJECT, "Must-Rollback", null, null, null, null, null, false,
+                                MasteryStatus.TODO)));
+            } catch (Throwable ex) {
+                rollbackEx = ex;
+            }
+            assertThat(rollbackEx)
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.NOT_FOUND);
+            // Verify real MySQL rolled back the earlier INSERT into interview_qa.
+            assertThat(interviewQaMapper.selectList(
+                    new LambdaQueryWrapper<InterviewQa>().eq(InterviewQa::getInterviewId, iid3))).isEmpty();
+        } finally {
+            pool.shutdownNow();
+            cleanupAll(interviewIds, List.of());
+        }
+    }
+
+    @Test
+    void atomicallyReplaceQasRejectsWhenInterviewStatusIsNotExtractingInRealMySql() {
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL status guard test");
+
+        Long iid = insertTestInterview(AnalysisStatus.EXTRACT_FAILED);
+        Long jid = insertTestJob(iid, JobStatus.RUNNING, MqSendStatus.SENT, LocalDateTime.now());
+        InterviewQa existing = buildQa(iid, 1, "Manual-QA");
+        existing.setUserNotes("do-not-overwrite");
+        interviewQaMapper.insert(existing);
+
+        try {
+            boolean replaced = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                boolean ok = store.atomicallyReplaceQasIfNotDeleted(
+                        iid, jid, 1, List.of(buildQa(iid, 1, "Stale-AI-QA")), 50, 20, LocalDateTime.now());
+                if (!ok) {
+                    status.setRollbackOnly();
+                }
+                return ok;
+            }));
+
+            assertThat(replaced).isFalse();
+            List<InterviewQa> remaining = interviewQaMapper.selectList(
+                    new LambdaQueryWrapper<InterviewQa>().eq(InterviewQa::getInterviewId, iid));
+            assertThat(remaining).hasSize(1);
+            assertThat(remaining.getFirst().getUserNotes()).isEqualTo("do-not-overwrite");
+            assertThat(store.findInterviewById(iid).getAnalysisStatus()).isEqualTo(AnalysisStatus.EXTRACT_FAILED);
+        } finally {
+            cleanupAll(List.of(iid), List.of(jid));
+        }
+    }
+
+    private static PipelineStore wrapStoreWithPostInsertJobPause(
+            PipelineStore delegate,
+            CountDownLatch insertedLatch,
+            CountDownLatch releaseLatch) {
+        return (PipelineStore) Proxy.newProxyInstance(
+                PipelineStore.class.getClassLoader(),
+                new Class<?>[] {PipelineStore.class},
+                (proxy, method, args) -> {
+                    try {
+                        Object result = method.invoke(delegate, args);
+                        if ("insertJob".equals(method.getName())) {
+                            insertedLatch.countDown();
+                            awaitOrFail(releaseLatch, "postInsertJobPause");
+                        }
+                        return result;
+                    } catch (InvocationTargetException ex) {
+                        throw ex.getTargetException();
+                    }
+                });
+    }
+
+    private static PipelineStore wrapStoreBeforeLockRead(
+            PipelineStore delegate,
+            CountDownLatch enteredLockReadLatch) {
+        return (PipelineStore) Proxy.newProxyInstance(
+                PipelineStore.class.getClassLoader(),
+                new Class<?>[] {PipelineStore.class},
+                (proxy, method, args) -> {
+                    if ("lockActiveInterviewForUpdate".equals(method.getName())) {
+                        enteredLockReadLatch.countDown();
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException ex) {
+                        throw ex.getTargetException();
+                    }
+                });
+    }
+
+    private static InterviewRecordMapper wrapRecordMapperBeforeLockRead(
+            InterviewRecordMapper delegate,
+            CountDownLatch enteredLockReadLatch) {
+        return (InterviewRecordMapper) Proxy.newProxyInstance(
+                InterviewRecordMapper.class.getClassLoader(),
+                new Class<?>[] {InterviewRecordMapper.class},
+                (proxy, method, args) -> {
+                    if ("selectActiveByIdForUpdate".equals(method.getName())) {
+                        enteredLockReadLatch.countDown();
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException ex) {
+                        throw ex.getTargetException();
+                    }
+                });
+    }
+
+    private static InterviewRecordMapper wrapRecordMapperBeforeUpdate(
+            InterviewRecordMapper delegate,
+            CountDownLatch enteredUpdateLatch) {
+        return (InterviewRecordMapper) Proxy.newProxyInstance(
+                InterviewRecordMapper.class.getClassLoader(),
+                new Class<?>[] {InterviewRecordMapper.class},
+                (proxy, method, args) -> {
+                    if ("update".equals(method.getName())) {
+                        enteredUpdateLatch.countDown();
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException ex) {
+                        throw ex.getTargetException();
+                    }
+                });
+    }
+
+    private static void awaitOrFail(CountDownLatch latch, String label) {
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("Barrier timed out waiting for: " + label);
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Barrier interrupted waiting for: " + label, ex);
         }
     }
 

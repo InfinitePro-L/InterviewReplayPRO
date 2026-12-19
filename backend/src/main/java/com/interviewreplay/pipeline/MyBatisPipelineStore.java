@@ -108,6 +108,11 @@ public class MyBatisPipelineStore implements PipelineStore {
     }
 
     @Override
+    public InterviewRecord lockActiveInterviewForUpdate(Long interviewId) {
+        return interviewRecordMapper.selectActiveByIdForUpdate(interviewId);
+    }
+
+    @Override
     public InterviewRecord findInterviewById(Long interviewId) {
         return interviewRecordMapper.selectById(interviewId);
     }
@@ -870,6 +875,7 @@ public class MyBatisPipelineStore implements PipelineStore {
         int updated = interviewRecordMapper.update(null, new LambdaUpdateWrapper<InterviewRecord>()
                 .eq(InterviewRecord::getId, interviewId)
                 .eq(InterviewRecord::getDeleted, false)
+                .eq(InterviewRecord::getAnalysisStatus, AnalysisStatus.EXTRACTING)
                 .set(InterviewRecord::getAnalysisStatus, AnalysisStatus.COMPLETED)
                 .set(InterviewRecord::getLastErrorMessage, null)
                 .set(InterviewRecord::getQaCount, newQas.size())

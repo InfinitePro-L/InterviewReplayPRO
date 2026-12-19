@@ -37,6 +37,7 @@ final class InMemoryPipelineStore implements PipelineStore {
     private final AtomicLong segmentIdSeq = new AtomicLong(1);
     private final AtomicLong qaIdSeq = new AtomicLong(1);
     private final AtomicLong summaryIdSeq = new AtomicLong(1);
+    private final AtomicLong lockActiveInterviewCalls = new AtomicLong(0);
 
     private final Map<Long, InterviewRecord> interviews = new ConcurrentHashMap<>();
     private final Map<Long, AnalysisJob> jobs = new ConcurrentHashMap<>();
@@ -136,6 +137,16 @@ final class InMemoryPipelineStore implements PipelineStore {
             return null;
         }
         return record;
+    }
+
+    @Override
+    public synchronized InterviewRecord lockActiveInterviewForUpdate(Long interviewId) {
+        lockActiveInterviewCalls.incrementAndGet();
+        return findActiveInterview(interviewId);
+    }
+
+    long getLockActiveInterviewCalls() {
+        return lockActiveInterviewCalls.get();
     }
 
     @Override
@@ -862,7 +873,9 @@ final class InMemoryPipelineStore implements PipelineStore {
             Integer completionTokens,
             LocalDateTime finishedAt) {
         InterviewRecord record = interviews.get(interviewId);
-        if (record == null || Boolean.TRUE.equals(record.getDeleted())
+        if (record == null
+                || Boolean.TRUE.equals(record.getDeleted())
+                || record.getAnalysisStatus() != AnalysisStatus.EXTRACTING
                 || !matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }

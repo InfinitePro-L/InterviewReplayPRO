@@ -2,6 +2,7 @@ package com.interviewreplay.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.ErrorCode;
 import com.interviewreplay.common.MasteryStatus;
@@ -71,7 +72,7 @@ public class QaService {
 
     @Transactional
     public QaItem createQa(Long interviewId, CreateQaRequest request) {
-        interviewService.requireActiveInterview(interviewId);
+        requireEditableInterviewForUpdate(interviewId);
 
         Integer startSeqId = request.startSeqId();
         Integer endSeqId = request.endSeqId();
@@ -108,14 +109,17 @@ public class QaService {
         qa.setMasteryStatus(request.masteryStatus() != null ? request.masteryStatus() : MasteryStatus.TODO);
         qa.setSource(QaSource.MANUAL);
 
-        interviewQaMapper.insert(qa);
+        int inserted = interviewQaMapper.insert(qa);
+        if (inserted != 1) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "新增问答失败，请重试");
+        }
         syncQaCountAndMarkManuallyModified(interviewId);
         return toQaItem(qa);
     }
 
     @Transactional
     public QaItem updateQa(Long interviewId, Long qaId, UpdateQaRequest request) {
-        interviewService.requireActiveInterview(interviewId);
+        requireEditableInterviewForUpdate(interviewId);
 
         InterviewQa qa = interviewQaMapper.selectOne(
                 Wrappers.<InterviewQa>lambdaQuery()
@@ -157,14 +161,17 @@ public class QaService {
             qa.setSortOrder(request.sortOrder());
         }
 
-        interviewQaMapper.updateById(qa);
+        int updatedRows = interviewQaMapper.updateById(qa);
+        if (updatedRows != 1) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
         markManuallyModified(interviewId);
         return toQaItem(qa);
     }
 
     @Transactional
     public QaDeleted deleteQa(Long interviewId, Long qaId) {
-        interviewService.requireActiveInterview(interviewId);
+        requireEditableInterviewForUpdate(interviewId);
 
         int deleted = interviewQaMapper.delete(
                 Wrappers.<InterviewQa>lambdaQuery()
@@ -176,6 +183,17 @@ public class QaService {
 
         int qaCount = syncQaCountAndMarkManuallyModified(interviewId);
         return new QaDeleted(true, qaCount);
+    }
+
+    private InterviewRecord requireEditableInterviewForUpdate(Long interviewId) {
+        InterviewRecord record = interviewRecordMapper.selectActiveByIdForUpdate(interviewId);
+        if (record == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        if (record.getAnalysisStatus() == AnalysisStatus.EXTRACTING) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "问答正在提取中，暂不支持编辑");
+        }
+        return record;
     }
 
     private TranscriptSegment requireSegment(Long interviewId, Integer seqId) {
@@ -203,23 +221,29 @@ public class QaService {
                 Wrappers.<InterviewQa>lambdaQuery()
                         .eq(InterviewQa::getInterviewId, interviewId));
         int qaCount = count == null ? 0 : Math.toIntExact(count);
-        interviewRecordMapper.update(
+        int updated = interviewRecordMapper.update(
                 null,
                 Wrappers.<InterviewRecord>lambdaUpdate()
                         .eq(InterviewRecord::getId, interviewId)
                         .eq(InterviewRecord::getDeleted, false)
                         .set(InterviewRecord::getQaCount, qaCount)
                         .set(InterviewRecord::getQaManuallyModified, true));
+        if (updated != 1) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
         return qaCount;
     }
 
     private void markManuallyModified(Long interviewId) {
-        interviewRecordMapper.update(
+        int updated = interviewRecordMapper.update(
                 null,
                 Wrappers.<InterviewRecord>lambdaUpdate()
                         .eq(InterviewRecord::getId, interviewId)
                         .eq(InterviewRecord::getDeleted, false)
                         .set(InterviewRecord::getQaManuallyModified, true));
+        if (updated != 1) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
     }
 
     private QaItem toQaItem(InterviewQa qa) {

@@ -7,10 +7,13 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.interviewreplay.common.AnalysisStatus;
+import com.interviewreplay.common.BusinessException;
+import com.interviewreplay.common.ErrorCode;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.common.MqSendStatus;
@@ -129,6 +132,47 @@ class RocketMqAnalysisDispatcherTest {
         assertThat(dispatcher.resolveTopic(JobType.TRANSCRIBE_AND_PROOFREAD)).isEqualTo("test-stage1-topic");
         assertThat(dispatcher.resolveTopic(JobType.PROOFREAD_ONLY)).isEqualTo("test-stage1-topic");
         assertThat(dispatcher.resolveTopic(JobType.EXTRACT_QA)).isEqualTo("test-stage2-topic");
+        verify(rocketMQTemplate, times(1))
+                .asyncSend(eq("test-stage2-topic"), any(Message.class), any(SendCallback.class));
+    }
+
+    @Test
+    void dispatchRetryInExtractFailedRequiresOverwriteConfirmationWhenQaManuallyModified() {
+        InterviewRecord record = saveInterview(AnalysisStatus.EXTRACT_FAILED, "audio/raw.mp3");
+        record.setQaManuallyModified(true);
+        store.saveInterview(record);
+
+        assertThatThrownBy(() -> dispatcher.dispatchRetry(record.getId()))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.OVERWRITE_CONFIRMATION_REQUIRED);
+
+        assertThat(store.getLockActiveInterviewCalls()).isGreaterThan(0);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.EXTRACT_FAILED);
+        verify(rocketMQTemplate, never()).asyncSend(any(String.class), any(Message.class), any(SendCallback.class));
+
+        // After user explicitly confirms overwrite, extract-qa succeeds from EXTRACT_FAILED.
+        Long confirmedJobId = dispatcher.dispatchExtractQa(record.getId(), true);
+        assertThat(confirmedJobId).isNotNull();
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.EXTRACTING);
+        verify(rocketMQTemplate, times(1))
+                .asyncSend(eq("test-stage2-topic"), any(Message.class), any(SendCallback.class));
+    }
+
+    @Test
+    void dispatchRetryInExtractFailedSucceedsWhenQaNotManuallyModified() {
+        InterviewRecord record = saveInterview(AnalysisStatus.EXTRACT_FAILED, "audio/raw.mp3");
+        record.setQaManuallyModified(false);
+        store.saveInterview(record);
+
+        Long jobId = dispatcher.dispatchRetry(record.getId());
+
+        assertThat(jobId).isNotNull();
+        assertThat(store.getLockActiveInterviewCalls()).isGreaterThan(0);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.EXTRACTING);
         verify(rocketMQTemplate, times(1))
                 .asyncSend(eq("test-stage2-topic"), any(Message.class), any(SendCallback.class));
     }

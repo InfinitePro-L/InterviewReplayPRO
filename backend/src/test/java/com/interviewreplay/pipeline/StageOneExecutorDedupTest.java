@@ -480,6 +480,8 @@ class StageOneExecutorDedupTest {
 
         // Stage 2 extraction must pass GRAD_RECOMMENDATION and speakerMapping
         StageTwoExecutor stageTwo = new StageTwoExecutor(store, llmClient, InMemoryPipelineStore.newTransactionManager());
+        assertThat(store.casTransitionInterview(
+                grad.getId(), AnalysisStatus.READY_FOR_EXTRACT, AnalysisStatus.EXTRACTING, null, true)).isTrue();
         AnalysisJob job2 = insertJob(grad.getId(), JobType.EXTRACT_QA);
         job2.setInputTranscriptVersion(1);
         when(llmClient.extractQaList(any(), eq(InterviewType.GRAD_RECOMMENDATION), eq(Map.of("0", "主考官", "1", "考生"))))

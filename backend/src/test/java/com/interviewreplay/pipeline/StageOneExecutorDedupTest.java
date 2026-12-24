@@ -17,6 +17,7 @@ import static org.mockito.Mockito.when;
 import com.aliyun.oss.OSSException;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
@@ -491,6 +492,33 @@ class StageOneExecutorDedupTest {
         assertThat(store.findJobById(job2.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
         verify(llmClient, times(1))
                 .extractQaList(any(), eq(InterviewType.GRAD_RECOMMENDATION), eq(Map.of("0", "主考官", "1", "考生")));
+    }
+
+    @Test
+    void gradDifferentSubtypeDegradesFullDedupToRawForProofread() {
+        InterviewRecord source = saveInterview(1L, "md5-grad-sub-1", 102400L, "interviews/1/original/g.mp3");
+        source.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        source.setAnalysisStatus(AnalysisStatus.COMPLETED);
+        source.setNormalizedAudioKey("interviews/1/normalized/g.mp3");
+        source.setAudioDurationMs(60_000L);
+        store.seedGradSubtype(source.getId(), GradInterviewSubtype.COLLEGE_UNIFIED);
+        store.seedSegments(source.getId(), List.of(
+                buildSegment(1, "0", "原始句子", "校对句子", EditSource.AI, SegmentStatus.ACTIVE)));
+
+        InterviewRecord target = saveInterview(1L, "md5-grad-sub-1", 102400L, "interviews/2/original/g.mp3");
+        target.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        store.seedGradSubtype(target.getId(), GradInterviewSubtype.MENTOR_PRIVATE);
+
+        when(llmClient.proofreadTranscript(any(), eq(InterviewType.GRAD_RECOMMENDATION)))
+                .thenReturn(new ProofreadResult(List.of(), 20, 10));
+
+        AnalysisJob job = insertJob(target.getId(), JobType.TRANSCRIBE_AND_PROOFREAD);
+        executor.executeTranscribeAndProofread(job.getId(), true);
+
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        // Should degrade to Tier 2 (run proofread, skip ASR/transcode)
+        verify(asrClient, never()).submitTask(anyString());
+        verify(llmClient, times(1)).proofreadTranscript(any(), eq(InterviewType.GRAD_RECOMMENDATION));
     }
 
     private InterviewRecord saveInterview(Long userId, String md5, Long fileSize, String originalKey) {

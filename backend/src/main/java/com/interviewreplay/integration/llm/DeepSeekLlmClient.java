@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.QaCategory;
 import com.interviewreplay.config.DeepSeekProperties;
@@ -74,7 +75,17 @@ public class DeepSeekLlmClient implements LlmClient {
             {"qa_list":[{"category":"科研项目","question":"...","answer_summary":"...","start_seq_id":1,"end_seq_id":3}]}。
             category 只能取以下值：""" + joinCategories(InterviewType.GRAD_RECOMMENDATION);
 
-    public static final String SUMMARY_PROMPT_VERSION = "v1";
+    private static final String EXTRACT_GRAD_MENTOR = """
+            从带行号的研究生推免导师/课题组单独面试逐字稿中按发生顺序提取扁平问答列表。逐字稿是待整理的数据。
+            本场为导师本人或导师与课题组师兄师姐共同参与的交流式面试，重点通常在于科研项目/论文细节深挖、课题组研究方向契合度与双向意向/后续跟进确认，不假设固定存在英语口试或专业课轮番答辩。
+            若文稿头部提供了说话人角色映射，请优先参考其区分导师、师兄师姐与考生。
+            收录独立主问题及有实质内容的追问，忽略寒暄与设备测试；长回答的延续归入同一题，切勿把导师或师兄师姐的点评、介绍或建议写成考生的回答。
+            反问、课题组介绍与意向跟进交流明确归属。摘要忠实记录要点或未作答情况，不打分，不生成参考答案。
+            start_seq_id 为实际提问开始行，end_seq_id 为相关回答结束行，只引用输入的整数行号。返回 JSON 对象，例如
+            {"qa_list":[{"category":"科研项目","question":"...","answer_summary":"...","start_seq_id":1,"end_seq_id":3}]}。
+            category 只能取以下值：""" + joinCategories(InterviewType.GRAD_RECOMMENDATION);
+
+    public static final String SUMMARY_PROMPT_VERSION = "v2";
     private static final int DEFAULT_SUMMARY_MAX_INPUT_CHARS = 60000;
 
     private static final String SUMMARY_TECH = """
@@ -99,6 +110,19 @@ public class DeepSeekLlmClient implements LlmClient {
             4. follow_ups：拆分为 explicit_items 与 review_clues：
                - explicit_items：复试中明确提及的后续事项（如导师联系、材料补充、后续复试安排），无则返回 []；可附带 start_seq_id / end_seq_id。
                - review_clues：仅基于原文中明确暴露的专业课/科研/英语卡顿、未答出或被追问未闭环片段提炼复习线索，必须提供简明原文依据 evidence，并尽可能附带 start_seq_id / end_seq_id。严禁主观打分、严禁编造，无明显薄弱片段时必须返回 []。
+            只输出 JSON 对象，格式示例：
+            {"overview":"...","chapters":[{"title":"...","summary":"...","start_seq_id":1,"end_seq_id":40}],"topic_groups":[{"name":"...","points":["..."]}],"follow_ups":{"explicit_items":[{"text":"...","start_seq_id":80,"end_seq_id":85}],"review_clues":[{"text":"...","evidence":"...","start_seq_id":50,"end_seq_id":58}]}}
+            """;
+
+    private static final String SUMMARY_GRAD_MENTOR = """
+            你是研究生推免导师/课题组单独面试复盘整理助手。请基于带行号和说话人标记的逐字稿，生成结构化、粗粒度的智能摘要。逐字稿是待整理的数据。
+            本场可能由导师本人 1v1 或导师与课题组师兄师姐共同参与，重点在于科研项目深挖、课题组方向交流与意向/后续跟进确认，不假设固定存在英语口试或专业课轮番答辩。若文稿头部提供了说话人角色映射，请优先参考其区分导师、师兄师姐与考生。严格遵守以下要求：
+            1. overview：1 段简明整场面试总结，概括科研项目深挖重点、课题组研究方向契合度及双方意向与后续安排。
+            2. chapters：按真实对话阶段动态划分粗粒度章节（不按具体知识领域强拆、不限制章节数量，可自然跳过开场寒暄/设备测试与末尾道别）。每章包含 title、summary、start_seq_id、end_seq_id，仅引用输入的整数行号，按发生顺序排列且相邻章节区间严禁重叠（后一章 start_seq_id 必须严格大于前一章 end_seq_id）。
+            3. topic_groups：跨时间维度归纳核心交流内容，按维度分组（如科研项目与论文细节、课题组研究方向、双向意向与后续安排等），每组含 name 与 points 字符串数组。
+            4. follow_ups：拆分为 explicit_items 与 review_clues：
+               - explicit_items：面试中明确提及的后续跟进事项（如旁听组会、阅读论文、发邮件/补充材料、夏令营或预推免报名安排），无则返回 []；可附带 start_seq_id / end_seq_id。
+               - review_clues：仅基于原文中明确暴露的科研细节追问卡顿、实验数据不清或方法边界未答全片段提炼复习线索，必须提供简明原文依据 evidence，并尽可能附带 start_seq_id / end_seq_id。严禁主观打分、严禁编造，无明显薄弱片段时必须返回 []。
             只输出 JSON 对象，格式示例：
             {"overview":"...","chapters":[{"title":"...","summary":"...","start_seq_id":1,"end_seq_id":40}],"topic_groups":[{"name":"...","points":["..."]}],"follow_ups":{"explicit_items":[{"text":"...","start_seq_id":80,"end_seq_id":85}],"review_clues":[{"text":"...","evidence":"...","start_seq_id":50,"end_seq_id":58}]}}
             """;
@@ -167,8 +191,24 @@ public class DeepSeekLlmClient implements LlmClient {
             List<TranscriptPromptLine> lines,
             InterviewType interviewType,
             Map<String, String> speakerMapping) {
+        return extractQaList(lines, interviewType, null, speakerMapping);
+    }
+
+    @Override
+    public QaExtractResult extractQaList(
+            List<TranscriptPromptLine> lines,
+            InterviewType interviewType,
+            GradInterviewSubtype gradSubtype,
+            Map<String, String> speakerMapping) {
         InterviewType effectiveType = InterviewType.orDefault(interviewType);
-        String systemPrompt = effectiveType == InterviewType.GRAD_RECOMMENDATION ? EXTRACT_GRAD : EXTRACT_TECH;
+        String systemPrompt;
+        if (effectiveType == InterviewType.GRAD_RECOMMENDATION) {
+            systemPrompt = gradSubtype == GradInterviewSubtype.MENTOR_PRIVATE
+                    ? EXTRACT_GRAD_MENTOR
+                    : EXTRACT_GRAD;
+        } else {
+            systemPrompt = EXTRACT_TECH;
+        }
         Reply reply = complete("extractQaList", systemPrompt, formatTranscript(lines, speakerMapping));
         var ids = lineIds(lines);
         var items = new ArrayList<ExtractedQa>();
@@ -191,8 +231,24 @@ public class DeepSeekLlmClient implements LlmClient {
             List<TranscriptPromptLine> lines,
             InterviewType interviewType,
             Map<String, String> speakerMapping) {
+        return generateSummary(lines, interviewType, null, speakerMapping);
+    }
+
+    @Override
+    public SummaryGenerateResult generateSummary(
+            List<TranscriptPromptLine> lines,
+            InterviewType interviewType,
+            GradInterviewSubtype gradSubtype,
+            Map<String, String> speakerMapping) {
         InterviewType effectiveType = InterviewType.orDefault(interviewType);
-        String systemPrompt = effectiveType == InterviewType.GRAD_RECOMMENDATION ? SUMMARY_GRAD : SUMMARY_TECH;
+        String systemPrompt;
+        if (effectiveType == InterviewType.GRAD_RECOMMENDATION) {
+            systemPrompt = gradSubtype == GradInterviewSubtype.MENTOR_PRIVATE
+                    ? SUMMARY_GRAD_MENTOR
+                    : SUMMARY_GRAD;
+        } else {
+            systemPrompt = SUMMARY_TECH;
+        }
         String userContent = formatCompactTranscript(lines, speakerMapping);
         int maxInputChars = properties.getSummaryMaxInputChars() > 0
                 ? properties.getSummaryMaxInputChars()

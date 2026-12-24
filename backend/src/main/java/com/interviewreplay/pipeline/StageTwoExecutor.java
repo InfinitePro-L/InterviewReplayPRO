@@ -1,6 +1,7 @@
 package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
@@ -118,13 +119,20 @@ public class StageTwoExecutor {
                 return;
             }
             InterviewType interviewType = InterviewType.orDefault(record.getInterviewType());
+            GradInterviewSubtype gradSubtype = interviewType == InterviewType.GRAD_RECOMMENDATION
+                    ? store.findGradInterviewSubtype(interviewId)
+                    : null;
             Map<String, String> speakerMapping = record.getSpeakerMappingJson();
 
             // Old QAs remain completely untouched and readable while LLM is running.
-            QaExtractResult extractResult = (interviewType == InterviewType.TECH_JOB
-                    && (speakerMapping == null || speakerMapping.isEmpty()))
-                    ? llmClient.extractQaList(promptLines)
-                    : llmClient.extractQaList(promptLines, interviewType, speakerMapping);
+            QaExtractResult extractResult;
+            if (interviewType == InterviewType.TECH_JOB && (speakerMapping == null || speakerMapping.isEmpty())) {
+                extractResult = llmClient.extractQaList(promptLines);
+            } else if (gradSubtype != null) {
+                extractResult = llmClient.extractQaList(promptLines, interviewType, gradSubtype, speakerMapping);
+            } else {
+                extractResult = llmClient.extractQaList(promptLines, interviewType, speakerMapping);
+            }
             List<InterviewQa> validatedQas = validateAndBuildQas(
                     interviewId, extractResult, segmentBySeqId, effectiveEndMsBySeqId);
 

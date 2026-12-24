@@ -8,6 +8,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.config.DeepSeekProperties;
 import java.util.List;
@@ -157,5 +158,45 @@ class SummaryLlmClientTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("截断");
         server.verify();
+    }
+
+    @Test
+    void generateSummaryRoutesMentorPrivatePromptAndBumpsPromptVersionToV2() throws Exception {
+        String contentJson = """
+                {
+                  "overview": "本场为导师与师兄共同参与的提前套磁初面，聚焦 KV-Cache 论文细节与直博意向。",
+                  "chapters": [
+                    {"title": "科研深挖与组会意向", "summary": "导师与师兄追问长上下文裁剪方案并约定旁听组会。", "start_seq_id": 1, "end_seq_id": 2}
+                  ],
+                  "topic_groups": [
+                    {"name": "科研深挖", "points": ["KV-Cache 稀疏化"]}
+                  ],
+                  "follow_ups": {
+                    "explicit_items": [{"text": "下周三旁听组会", "start_seq_id": 2, "end_seq_id": 2}],
+                    "review_clues": []
+                  }
+                }
+                """;
+        String envelope = mapper.writeValueAsString(Map.of(
+                "choices", List.of(Map.of("finish_reason", "stop", "message", Map.of("content", contentJson))),
+                "usage", Map.of("prompt_tokens", 700, "completion_tokens", 180)));
+
+        server.expect(requestTo("https://api.deepseek.test/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("导师/课题组单独面试")))
+                .andRespond(withSuccess(envelope, MediaType.APPLICATION_JSON));
+
+        SummaryGenerateResult result = client.generateSummary(
+                List.of(
+                        new TranscriptPromptLine(1, "0", "你先介绍一下论文里的 KV-Cache 裁剪方法"),
+                        new TranscriptPromptLine(2, "1", "好的，下周三我可以旁听组会")),
+                InterviewType.GRAD_RECOMMENDATION,
+                GradInterviewSubtype.MENTOR_PRIVATE,
+                Map.of("0", "陈教授", "1", "考生"));
+
+        server.verify();
+        assertThat(DeepSeekLlmClient.SUMMARY_PROMPT_VERSION).isEqualTo("v2");
+        assertThat(result.promptVersion()).isEqualTo("v2");
+        assertThat(result.explicitItems()).hasSize(1);
     }
 }

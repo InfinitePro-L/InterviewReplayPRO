@@ -433,8 +433,13 @@ public class StageOneExecutor {
                     && Objects.equals(candidate.getExpectedSpeakerCount(), target.getExpectedSpeakerCount())) {
                 List<TranscriptSegment> segments = store.listTranscriptSegments(candidate.getId());
                 if (segments != null && !segments.isEmpty()) {
-                    boolean sameScene = InterviewType.orDefault(candidate.getInterviewType())
-                            == InterviewType.orDefault(target.getInterviewType());
+                    InterviewType targetType = InterviewType.orDefault(target.getInterviewType());
+                    boolean sameScene = InterviewType.orDefault(candidate.getInterviewType()) == targetType;
+                    if (sameScene && targetType == InterviewType.GRAD_RECOMMENDATION) {
+                        sameScene = Objects.equals(
+                                store.findGradInterviewSubtype(candidate.getId()),
+                                store.findGradInterviewSubtype(targetInterviewId));
+                    }
                     if (sameScene && !hasManualEdits(segments)) {
                         return new SourceSnapshot(ReuseTier.FULL, candidate, segments);
                     }

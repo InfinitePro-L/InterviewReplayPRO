@@ -4,12 +4,14 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.common.MqSendStatus;
 import com.interviewreplay.common.SummaryStatus;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.GradInterviewExt;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.entity.InterviewSummary;
@@ -17,6 +19,7 @@ import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.entity.dto.SummaryContent;
 import com.interviewreplay.integration.llm.TranscriptPatch;
 import com.interviewreplay.mapper.AnalysisJobMapper;
+import com.interviewreplay.mapper.GradInterviewExtMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
 import com.interviewreplay.mapper.InterviewSummaryMapper;
@@ -53,13 +56,23 @@ public class MyBatisPipelineStore implements PipelineStore {
     private final TranscriptSegmentMapper transcriptSegmentMapper;
     private final InterviewQaMapper interviewQaMapper;
     private final InterviewSummaryMapper interviewSummaryMapper;
+    private final GradInterviewExtMapper gradInterviewExtMapper;
 
     public MyBatisPipelineStore(
             InterviewRecordMapper interviewRecordMapper,
             AnalysisJobMapper analysisJobMapper,
             TranscriptSegmentMapper transcriptSegmentMapper,
             InterviewQaMapper interviewQaMapper) {
-        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper, null);
+        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper, null, null);
+    }
+
+    public MyBatisPipelineStore(
+            InterviewRecordMapper interviewRecordMapper,
+            AnalysisJobMapper analysisJobMapper,
+            TranscriptSegmentMapper transcriptSegmentMapper,
+            InterviewQaMapper interviewQaMapper,
+            InterviewSummaryMapper interviewSummaryMapper) {
+        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper, interviewSummaryMapper, null);
     }
 
     @Autowired
@@ -68,12 +81,23 @@ public class MyBatisPipelineStore implements PipelineStore {
             AnalysisJobMapper analysisJobMapper,
             TranscriptSegmentMapper transcriptSegmentMapper,
             InterviewQaMapper interviewQaMapper,
-            InterviewSummaryMapper interviewSummaryMapper) {
+            InterviewSummaryMapper interviewSummaryMapper,
+            GradInterviewExtMapper gradInterviewExtMapper) {
         this.interviewRecordMapper = interviewRecordMapper;
         this.analysisJobMapper = analysisJobMapper;
         this.transcriptSegmentMapper = transcriptSegmentMapper;
         this.interviewQaMapper = interviewQaMapper;
         this.interviewSummaryMapper = interviewSummaryMapper;
+        this.gradInterviewExtMapper = gradInterviewExtMapper;
+    }
+
+    @Override
+    public GradInterviewSubtype findGradInterviewSubtype(Long interviewId) {
+        if (gradInterviewExtMapper == null || interviewId == null) {
+            return null;
+        }
+        GradInterviewExt ext = gradInterviewExtMapper.selectById(interviewId);
+        return ext != null ? ext.getInterviewSubtype() : null;
     }
 
     @Override

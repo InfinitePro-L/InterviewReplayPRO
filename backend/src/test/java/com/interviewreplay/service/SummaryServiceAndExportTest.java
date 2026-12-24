@@ -9,6 +9,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.ErrorCode;
@@ -43,6 +45,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -56,6 +60,16 @@ class SummaryServiceAndExportTest {
     private AnalysisDispatcher dispatcher;
     private SummaryService summaryService;
     private SummaryController summaryController;
+
+    @BeforeAll
+    static void initMybatisPlusTableInfo() {
+        MybatisConfiguration configuration = new MybatisConfiguration();
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(configuration, "");
+        TableInfoHelper.initTableInfo(assistant, InterviewRecord.class);
+        TableInfoHelper.initTableInfo(assistant, TranscriptSegment.class);
+        TableInfoHelper.initTableInfo(assistant, com.interviewreplay.entity.InterviewQa.class);
+        TableInfoHelper.initTableInfo(assistant, InterviewSummary.class);
+    }
 
     @BeforeEach
     void setUp() {

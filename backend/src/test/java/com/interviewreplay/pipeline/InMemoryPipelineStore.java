@@ -2,6 +2,7 @@ package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
@@ -42,6 +43,20 @@ final class InMemoryPipelineStore implements PipelineStore {
     private final Map<Long, List<TranscriptSegment>> segmentsByInterview = new ConcurrentHashMap<>();
     private final Map<Long, List<InterviewQa>> qasByInterview = new ConcurrentHashMap<>();
     private final Map<Long, InterviewSummary> summariesByInterview = new ConcurrentHashMap<>();
+    private final Map<Long, GradInterviewSubtype> gradSubtypesByInterview = new ConcurrentHashMap<>();
+
+    void seedGradSubtype(Long interviewId, GradInterviewSubtype subtype) {
+        if (subtype == null) {
+            gradSubtypesByInterview.remove(interviewId);
+        } else {
+            gradSubtypesByInterview.put(interviewId, subtype);
+        }
+    }
+
+    @Override
+    public GradInterviewSubtype findGradInterviewSubtype(Long interviewId) {
+        return interviewId == null ? null : gradSubtypesByInterview.get(interviewId);
+    }
 
     synchronized InterviewRecord saveInterview(InterviewRecord record) {
         if (record.getId() == null) {

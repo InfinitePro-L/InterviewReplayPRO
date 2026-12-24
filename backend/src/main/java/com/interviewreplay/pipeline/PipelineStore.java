@@ -1,6 +1,7 @@
 package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.SummaryStatus;
 import com.interviewreplay.entity.AnalysisJob;
@@ -262,6 +263,10 @@ public interface PipelineStore {
             Integer promptTokens,
             Integer completionTokens,
             LocalDateTime finishedAt);
+
+    default GradInterviewSubtype findGradInterviewSubtype(Long interviewId) {
+        return null;
+    }
 
     /**
      * Finds the smart summary row for the interview, or null if never initialized.

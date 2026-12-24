@@ -1,5 +1,6 @@
 package com.interviewreplay.pipeline;
 
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
@@ -119,11 +120,16 @@ public class SummaryExecutor {
                 int currentVersion = record.getTranscriptVersion() != null ? record.getTranscriptVersion() : 0;
                 int baseSummaryVersion = summary.getSummaryVersion() != null ? summary.getSummaryVersion() : 0;
                 boolean hasExistingContent = summary.getContentJson() != null;
+                InterviewType interviewType = InterviewType.orDefault(record.getInterviewType());
+                GradInterviewSubtype gradSubtype = interviewType == InterviewType.GRAD_RECOMMENDATION
+                        ? store.findGradInterviewSubtype(interviewId)
+                        : null;
                 List<TranscriptSegment> segments = store.listTranscriptSegments(interviewId);
                 return new InputSnapshot(
                         false,
                         false,
-                        InterviewType.orDefault(record.getInterviewType()),
+                        interviewType,
+                        gradSubtype,
                         record.getSpeakerMappingJson(),
                         currentVersion,
                         baseSummaryVersion,
@@ -166,8 +172,11 @@ public class SummaryExecutor {
             }
 
             // Old summary remains untouched and readable while LLM is running.
-            SummaryGenerateResult rawResult = llmClient.generateSummary(
-                    promptLines, snapshot.interviewType(), snapshot.speakerMapping());
+            SummaryGenerateResult rawResult = snapshot.gradSubtype() != null
+                    ? llmClient.generateSummary(
+                            promptLines, snapshot.interviewType(), snapshot.gradSubtype(), snapshot.speakerMapping())
+                    : llmClient.generateSummary(
+                            promptLines, snapshot.interviewType(), snapshot.speakerMapping());
             SummaryContent validatedContent = validateAndBuildContent(
                     rawResult, segmentBySeqId, effectiveEndMsBySeqId);
             String promptVersion = rawResult.promptVersion() != null && !rawResult.promptVersion().isBlank()
@@ -483,17 +492,18 @@ public class SummaryExecutor {
             boolean deleted,
             boolean lostOwnership,
             InterviewType interviewType,
+            GradInterviewSubtype gradSubtype,
             Map<String, String> speakerMapping,
             int currentTranscriptVersion,
             int baseSummaryVersion,
             boolean hasExistingContent,
             List<TranscriptSegment> segments) {
         static InputSnapshot ofDeleted() {
-            return new InputSnapshot(true, false, null, null, 0, 0, false, List.of());
+            return new InputSnapshot(true, false, null, null, null, 0, 0, false, List.of());
         }
 
         static InputSnapshot ofLostOwnership() {
-            return new InputSnapshot(false, true, null, null, 0, 0, false, List.of());
+            return new InputSnapshot(false, true, null, null, null, 0, 0, false, List.of());
         }
     }
 

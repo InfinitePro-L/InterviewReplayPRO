@@ -138,6 +138,8 @@ docker compose up -d
 
 由于 `docker-compose.yml` 固定了 `name: interview-replay`，无论您在原目录更新 `APP_VERSION`，还是下载解压新版独立部署包目录并复制旧 `.env`，都会自动挂载原有的 `interview-replay_mysql_data` 数据卷，后端启动时会通过 **Flyway** 自动完成增量表结构迁移。
 
+> **存量升级触发 Flyway `V2`（多场景领域模型升级）前必读**：从 `V1` 基线升级到包含 `V2__multi_scene_domain_model.sql` 的版本时，后端启动将自动创建 `job_interview_ext` / `grad_interview_ext` 扩展表并对存量面试记录执行幂等无损回填（历史求职记录招聘类型置为 `UNKNOWN`，历史推免记录阶段/形式置为 `UNKNOWN` 供后续在详情页补全）。**请务必先按第五节执行 `mysqldump` 全量备份**，确认备份文件完整非空后再拉取镜像并重启服务。
+
 标准升级步骤：
 
 ```bash

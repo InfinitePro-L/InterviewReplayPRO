@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.interviewreplay.mapper.InterviewRecordMapper">
+
+    <resultMap id="InterviewRecordMap" type="com.interviewreplay.entity.InterviewRecord" autoMapping="true">
+        <id column="id" property="id"/>
+        <result column="speaker_mapping_json" property="speakerMappingJson"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+    </resultMap>
+
+    <select id="selectInterviewPage" resultMap="InterviewRecordMap">
+        SELECT r.*
+        FROM interview_record r
+        LEFT JOIN job_interview_ext j ON j.interview_id = r.id
+        LEFT JOIN grad_interview_ext g ON g.interview_id = r.id
+        WHERE r.user_id = #{userId}
+          AND r.deleted = 0
+        <if test="interviewType != null">
+            AND r.interview_type = #{interviewType}
+        </if>
+        <if test="resultStatus != null">
+            AND r.result_status = #{resultStatus}
+        </if>
+        <if test="analysisStatus != null">
+            AND r.analysis_status = #{analysisStatus}
+        </if>
+        <if test="recruitmentType != null">
+            AND j.recruitment_type = #{recruitmentType}
+        </if>
+        <if test="admissionStage != null">
+            AND g.admission_stage = #{admissionStage}
+        </if>
+        <if test="interviewSubtype != null">
+            AND g.interview_subtype = #{interviewSubtype}
+        </if>
+        <if test="degreeType != null">
+            AND g.degree_type = #{degreeType}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            AND (
+                r.round_name LIKE CONCAT('%', #{keyword}, '%')
+                OR r.company LIKE CONCAT('%', #{keyword}, '%')
+                OR r.position LIKE CONCAT('%', #{keyword}, '%')
+                OR j.company LIKE CONCAT('%', #{keyword}, '%')
+                OR j.department LIKE CONCAT('%', #{keyword}, '%')
+                OR j.position LIKE CONCAT('%', #{keyword}, '%')
+                OR j.job_direction LIKE CONCAT('%', #{keyword}, '%')
+                OR j.work_location LIKE CONCAT('%', #{keyword}, '%')
+                OR g.university LIKE CONCAT('%', #{keyword}, '%')
+                OR g.school LIKE CONCAT('%', #{keyword}, '%')
+                OR g.major LIKE CONCAT('%', #{keyword}, '%')
+                OR g.research_direction LIKE CONCAT('%', #{keyword}, '%')
+                OR g.mentor_name LIKE CONCAT('%', #{keyword}, '%')
+                OR g.lab_name LIKE CONCAT('%', #{keyword}, '%')
+            )
+        </if>
+        ORDER BY r.interview_time DESC, r.id DESC
+    </select>
+
+</mapper>

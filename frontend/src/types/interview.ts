@@ -1,5 +1,56 @@
 export type InterviewType = 'TECH_JOB' | 'GRAD_RECOMMENDATION'
 
+export type RecruitmentType =
+  | 'DAILY_INTERN'
+  | 'SUMMER_INTERN'
+  | 'CAMPUS'
+  | 'SOCIAL'
+  | 'OTHER'
+  | 'UNKNOWN'
+
+export type DegreeType =
+  | 'ACADEMIC_MASTER'
+  | 'PROFESSIONAL_MASTER'
+  | 'DIRECT_PHD'
+  | 'UNDECIDED'
+
+export type AdmissionStage =
+  | 'EARLY_CONTACT'
+  | 'SUMMER_CAMP'
+  | 'PRE_ADMISSION'
+  | 'FORMAL_ADMISSION'
+  | 'OTHER'
+  | 'UNKNOWN'
+
+export type GradInterviewSubtype =
+  | 'COLLEGE_UNIFIED'
+  | 'MENTOR_PRIVATE'
+  | 'OTHER'
+  | 'UNKNOWN'
+
+export type CreateScenePreset = 'JOB' | 'COLLEGE' | 'MENTOR'
+
+export interface JobProfile {
+  company: string
+  department?: string | null
+  position: string
+  jobDirection?: string | null
+  workLocation?: string | null
+  recruitmentType?: RecruitmentType | null
+}
+
+export interface GradProfile {
+  university: string
+  school?: string | null
+  major?: string | null
+  researchDirection?: string | null
+  degreeType?: DegreeType | null
+  admissionStage?: AdmissionStage | null
+  interviewSubtype?: GradInterviewSubtype | null
+  mentorName?: string | null
+  labName?: string | null
+}
+
 export type ResultStatus = 'PENDING' | 'PASSED' | 'FAILED'
 
 export type AnalysisStatus =
@@ -96,6 +147,8 @@ export interface InterviewSummary {
   audioDurationMs: number | null
   qaCount: number
   createdAt: string
+  jobProfile: JobProfile | null
+  gradProfile: GradProfile | null
 }
 
 export interface InterviewDetail {
@@ -121,16 +174,21 @@ export interface InterviewDetail {
   summaryNotes: string | null
   createdAt: string
   updatedAt: string
+  jobProfile: JobProfile | null
+  gradProfile: GradProfile | null
 }
 
 export interface CreateInterviewPayload {
-  company: string
-  position: string
+  company?: string
+  position?: string
   roundName: string
   interviewType?: InterviewType
   expectedSpeakerCount?: number | null
   interviewTime: string
   resultStatus?: ResultStatus
+  summaryNotes?: string | null
+  jobProfile?: JobProfile | null
+  gradProfile?: GradProfile | null
 }
 
 export interface UpdateInterviewPayload {
@@ -139,7 +197,9 @@ export interface UpdateInterviewPayload {
   roundName?: string
   interviewTime?: string
   resultStatus?: ResultStatus
-  summaryNotes?: string
+  summaryNotes?: string | null
+  jobProfile?: Partial<JobProfile> | null
+  gradProfile?: Partial<GradProfile> | null
 }
 
 export interface AudioUrlResponse {
@@ -303,6 +363,10 @@ export interface ListInterviewsQuery {
   interviewType?: InterviewType | ''
   resultStatus?: ResultStatus | ''
   analysisStatus?: AnalysisStatus | ''
+  recruitmentType?: RecruitmentType | ''
+  admissionStage?: AdmissionStage | ''
+  interviewSubtype?: GradInterviewSubtype | ''
+  degreeType?: DegreeType | ''
   page?: number
   size?: number
 }

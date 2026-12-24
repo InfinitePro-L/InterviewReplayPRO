@@ -389,7 +389,8 @@ export function getRecordDisplayInfo(rec: DisplayRecordLike): RecordDisplayInfo 
       exportFilename = `${uniFile}-${sanitizeFilenamePart(g?.mentorName || g?.labName || '导师面')}-${sanitizeFilenamePart(rec.roundName)}-推免复盘.md`
     } else {
       const majorOrDir = [g?.major, g?.researchDirection].filter(Boolean).join(' / ')
-      subTitle = majorOrDir || rec.position || '推免综合面试'
+      const fallbackPos = rec.position && rec.position !== '未填写' ? rec.position : ''
+      subTitle = majorOrDir || fallbackPos || '推免综合面试'
       if (g?.admissionStage && g.admissionStage !== 'UNKNOWN') {
         primaryPills.push(getAdmissionStageLabel(g.admissionStage))
       }
@@ -402,7 +403,7 @@ export function getRecordDisplayInfo(rec: DisplayRecordLike): RecordDisplayInfo 
         extraMeta.push(`意向：${[g?.mentorName, g?.labName].filter(Boolean).join(' ')}`)
       }
       headerTitle = mainTitle
-      headerSub = [g?.major || g?.researchDirection || rec.position, hideDefaultRound ? null : rec.roundName]
+      headerSub = [g?.major || g?.researchDirection || fallbackPos, hideDefaultRound ? null : rec.roundName]
         .filter(Boolean)
         .join(' · ')
       const mid = g?.major || g?.researchDirection || rec.roundName

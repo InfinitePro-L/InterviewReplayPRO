@@ -18,5 +18,25 @@ public record InterviewSummary(
         String lastErrorMessage,
         Long audioDurationMs,
         int qaCount,
-        LocalDateTime createdAt) {
+        LocalDateTime createdAt,
+        JobProfileDto jobProfile,
+        GradProfileDto gradProfile) {
+
+    public InterviewSummary(
+            Long id,
+            String company,
+            String position,
+            String roundName,
+            InterviewType interviewType,
+            Integer expectedSpeakerCount,
+            LocalDateTime interviewTime,
+            ResultStatus resultStatus,
+            AnalysisStatus analysisStatus,
+            String lastErrorMessage,
+            Long audioDurationMs,
+            int qaCount,
+            LocalDateTime createdAt) {
+        this(id, company, position, roundName, interviewType, expectedSpeakerCount, interviewTime,
+                resultStatus, analysisStatus, lastErrorMessage, audioDurationMs, qaCount, createdAt, null, null);
+    }
 }

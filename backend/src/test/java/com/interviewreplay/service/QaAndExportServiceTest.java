@@ -12,13 +12,17 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.interviewreplay.common.AdmissionStage;
 import com.interviewreplay.common.BusinessException;
+import com.interviewreplay.common.DegreeType;
 import com.interviewreplay.common.ErrorCode;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.MasteryStatus;
 import com.interviewreplay.common.QaCategory;
 import com.interviewreplay.common.QaSource;
 import com.interviewreplay.common.ResultStatus;
+import com.interviewreplay.entity.GradInterviewExt;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.entity.TranscriptSegment;
@@ -227,6 +231,39 @@ class QaAndExportServiceTest {
                 .contains("分类**：科研项目")
                 .contains("**参考资料 / 补充要点**")
                 .doesNotContain("参考回答 / 代码补充");
+    }
+
+    @Test
+    void exportMarkdownRendersMentorExtAndFormalAdmissionAsJiuTui() {
+        InterviewRecord record = sampleRecord();
+        record.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        record.setRoundName("初面");
+        record.setResultStatus(ResultStatus.PASSED);
+        GradInterviewExt ext = new GradInterviewExt();
+        ext.setInterviewId(1L);
+        ext.setUniversity("北京大学");
+        ext.setSchool("计算机学院");
+        ext.setResearchDirection("大模型推理优化");
+        ext.setDegreeType(DegreeType.DIRECT_PHD);
+        ext.setAdmissionStage(AdmissionStage.FORMAL_ADMISSION);
+        ext.setInterviewSubtype(GradInterviewSubtype.MENTOR_PRIVATE);
+        ext.setMentorName("陈教授");
+        ext.setLabName("系统实验室");
+
+        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+        when(interviewService.findGradExt(1L)).thenReturn(ext);
+        when(interviewQaMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+
+        ExportService.MarkdownExport export = exportService.exportMarkdown(1L);
+
+        assertThat(export.filename()).isEqualTo("北京大学_计算机学院-陈教授-初面-推免复盘.md");
+        assertThat(export.content())
+                .contains("interview_subtype: \"导师单独面试\"")
+                .contains("admission_stage: \"九推\"")
+                .contains("result: 获得积极意向")
+                .contains("- **推免阶段**：九推")
+                .contains("- **导师姓名**：陈教授")
+                .contains("- **复试结果**：获得积极意向");
     }
 
     @Test

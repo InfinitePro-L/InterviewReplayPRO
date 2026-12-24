@@ -16,28 +16,38 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.interviewreplay.common.AdmissionStage;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.CleanupStatus;
+import com.interviewreplay.common.DegreeType;
 import com.interviewreplay.common.ErrorCode;
+import com.interviewreplay.common.GradInterviewSubtype;
 import com.interviewreplay.common.InterviewType;
+import com.interviewreplay.common.RecruitmentType;
 import com.interviewreplay.common.ResultStatus;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.GradInterviewExt;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.JobInterviewExt;
 import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.entity.dto.CreateInterviewRequest;
+import com.interviewreplay.entity.dto.GradProfileDto;
 import com.interviewreplay.entity.dto.InterviewCreated;
 import com.interviewreplay.entity.dto.InterviewDeleted;
 import com.interviewreplay.entity.dto.InterviewDetail;
 import com.interviewreplay.entity.dto.InterviewQuery;
 import com.interviewreplay.entity.dto.InterviewSummary;
+import com.interviewreplay.entity.dto.JobProfileDto;
 import com.interviewreplay.entity.dto.PageResult;
 import com.interviewreplay.entity.dto.UpdateInterviewRequest;
 import com.interviewreplay.integration.storage.AudioStorageService;
 import com.interviewreplay.mapper.AnalysisJobMapper;
+import com.interviewreplay.mapper.GradInterviewExtMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
+import com.interviewreplay.mapper.JobInterviewExtMapper;
 import com.interviewreplay.mapper.TranscriptSegmentMapper;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -62,6 +72,10 @@ class InterviewServiceAndCleanupTest {
     @Mock
     private InterviewQaMapper interviewQaMapper;
     @Mock
+    private JobInterviewExtMapper jobInterviewExtMapper;
+    @Mock
+    private GradInterviewExtMapper gradInterviewExtMapper;
+    @Mock
     private AudioStorageService audioStorageService;
 
     private InterviewCleanupService cleanupService;
@@ -75,6 +89,8 @@ class InterviewServiceAndCleanupTest {
         TableInfoHelper.initTableInfo(assistant, AnalysisJob.class);
         TableInfoHelper.initTableInfo(assistant, TranscriptSegment.class);
         TableInfoHelper.initTableInfo(assistant, InterviewQa.class);
+        TableInfoHelper.initTableInfo(assistant, JobInterviewExt.class);
+        TableInfoHelper.initTableInfo(assistant, GradInterviewExt.class);
     }
 
     @BeforeEach
@@ -84,8 +100,15 @@ class InterviewServiceAndCleanupTest {
                 analysisJobMapper,
                 transcriptSegmentMapper,
                 interviewQaMapper,
+                null,
+                jobInterviewExtMapper,
+                gradInterviewExtMapper,
                 audioStorageService);
-        interviewService = new InterviewService(interviewRecordMapper, cleanupService);
+        interviewService = new InterviewService(
+                interviewRecordMapper,
+                jobInterviewExtMapper,
+                gradInterviewExtMapper,
+                cleanupService);
     }
 
     @Test
@@ -152,7 +175,8 @@ class InterviewServiceAndCleanupTest {
         Page<InterviewRecord> pageResult = new Page<>(1, 20);
         pageResult.setTotal(1);
         pageResult.setRecords(List.of(record));
-        when(interviewRecordMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class))).thenReturn(pageResult);
+        when(interviewRecordMapper.selectInterviewPage(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(pageResult);
 
         PageResult<InterviewSummary> result = interviewService.listInterviews(
                 new InterviewQuery("阿里", ResultStatus.PENDING, AnalysisStatus.COMPLETED, 1, 20));
@@ -162,6 +186,81 @@ class InterviewServiceAndCleanupTest {
         assertThat(result.size()).isEqualTo(20);
         assertThat(result.items()).hasSize(1);
         assertThat(result.items().get(0).company()).isEqualTo("阿里巴巴");
+        assertThat(result.items().get(0).jobProfile()).isNotNull();
+    }
+
+    @Test
+    void createInterviewEnforcesCrossSceneAndSubtypeRulesAndWritesExtTable() {
+        LocalDateTime time = LocalDateTime.of(2026, 5, 16, 19, 30);
+
+        // TECH_JOB cannot carry gradProfile
+        assertThatThrownBy(() -> interviewService.createInterview(new CreateInterviewRequest(
+                null, null, "一面", time, ResultStatus.PENDING, InterviewType.TECH_JOB, null, null, null,
+                new GradProfileDto("北大", null, null, null, DegreeType.DIRECT_PHD, AdmissionStage.EARLY_CONTACT,
+                        GradInterviewSubtype.MENTOR_PRIVATE, "陈教授", "系统组"))))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_ARGUMENT);
+
+        // GRAD_RECOMMENDATION rejects UNKNOWN subtype on create
+        assertThatThrownBy(() -> interviewService.createInterview(new CreateInterviewRequest(
+                null, null, "初面", time, ResultStatus.PENDING, InterviewType.GRAD_RECOMMENDATION, null, null, null,
+                new GradProfileDto("北大", "计算机学院", null, null, DegreeType.DIRECT_PHD, AdmissionStage.EARLY_CONTACT,
+                        GradInterviewSubtype.UNKNOWN, "陈教授", "系统组"))))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_ARGUMENT);
+
+        // Valid mentor grad interview persists grad_interview_ext & mirrors company/position
+        doAnswer(inv -> {
+            InterviewRecord r = inv.getArgument(0);
+            r.setId(203L);
+            return 1;
+        }).when(interviewRecordMapper).insert(any(InterviewRecord.class));
+
+        InterviewCreated created = interviewService.createInterview(new CreateInterviewRequest(
+                null, null, "初面", time, ResultStatus.PASSED, InterviewType.GRAD_RECOMMENDATION, 3, " 导师与师兄共同面试 ", null,
+                new GradProfileDto(" 北京大学 ", " 计算机学院 ", "   ", " 大模型推理优化 ",
+                        DegreeType.DIRECT_PHD, AdmissionStage.EARLY_CONTACT, GradInterviewSubtype.MENTOR_PRIVATE,
+                        " 陈教授 ", " 系统组 ")));
+
+        assertThat(created.id()).isEqualTo(203L);
+        ArgumentCaptor<GradInterviewExt> extCaptor = ArgumentCaptor.forClass(GradInterviewExt.class);
+        verify(gradInterviewExtMapper).insert(extCaptor.capture());
+        GradInterviewExt ext = extCaptor.getValue();
+        assertThat(ext.getInterviewId()).isEqualTo(203L);
+        assertThat(ext.getUniversity()).isEqualTo("北京大学");
+        assertThat(ext.getMajor()).isNull();
+        assertThat(ext.getInterviewSubtype()).isEqualTo(GradInterviewSubtype.MENTOR_PRIVATE);
+        assertThat(ext.getMentorName()).isEqualTo("陈教授");
+    }
+
+    @Test
+    void updateInterviewClearsOptionalFieldsWithEmptyStringAndUpdatesHistoricalSubtype() {
+        InterviewRecord record = sampleRecord(30L);
+        record.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        GradInterviewExt existingExt = new GradInterviewExt();
+        existingExt.setInterviewId(30L);
+        existingExt.setUniversity("浙江大学");
+        existingExt.setSchool("计算机学院");
+        existingExt.setMajor("软件工程");
+        existingExt.setInterviewSubtype(GradInterviewSubtype.UNKNOWN);
+        existingExt.setAdmissionStage(AdmissionStage.UNKNOWN);
+        existingExt.setDegreeType(DegreeType.UNDECIDED);
+
+        when(interviewRecordMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(record);
+        when(gradInterviewExtMapper.selectById(30L)).thenReturn(existingExt);
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
+
+        InterviewDetail updated = interviewService.updateInterview(30L, new UpdateInterviewRequest(
+                null, null, null, null, null, null, null,
+                new GradProfileDto(null, "", null, "系统优化", DegreeType.ACADEMIC_MASTER,
+                        AdmissionStage.FORMAL_ADMISSION, GradInterviewSubtype.COLLEGE_UNIFIED, null, null)));
+
+        assertThat(updated.gradProfile().school()).isNull();
+        assertThat(updated.gradProfile().interviewSubtype()).isEqualTo(GradInterviewSubtype.COLLEGE_UNIFIED);
+        assertThat(updated.gradProfile().admissionStage()).isEqualTo(AdmissionStage.FORMAL_ADMISSION);
+        verify(gradInterviewExtMapper).update(isNull(), any(LambdaUpdateWrapper.class));
     }
 
     @Test
@@ -228,6 +327,8 @@ class InterviewServiceAndCleanupTest {
         verify(analysisJobMapper).update(isNull(), any(LambdaUpdateWrapper.class));
         verify(transcriptSegmentMapper).delete(any(LambdaQueryWrapper.class));
         verify(interviewQaMapper).delete(any(LambdaQueryWrapper.class));
+        verify(jobInterviewExtMapper).delete(any(LambdaQueryWrapper.class));
+        verify(gradInterviewExtMapper).delete(any(LambdaQueryWrapper.class));
         verify(audioStorageService).deleteIfExists("interviews/20/original/raw.m4a");
         verify(audioStorageService).deleteIfExists("interviews/20/normalized/norm.mp3");
         verify(interviewRecordMapper, times(2)).update(isNull(), any(LambdaUpdateWrapper.class));

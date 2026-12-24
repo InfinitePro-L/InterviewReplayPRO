@@ -28,5 +28,36 @@ public record InterviewDetail(
         int qaCount,
         String summaryNotes,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt) {
+        LocalDateTime updatedAt,
+        JobProfileDto jobProfile,
+        GradProfileDto gradProfile) {
+
+    public InterviewDetail(
+            Long id,
+            String company,
+            String position,
+            String roundName,
+            InterviewType interviewType,
+            Integer expectedSpeakerCount,
+            LocalDateTime interviewTime,
+            ResultStatus resultStatus,
+            AnalysisStatus analysisStatus,
+            String lastErrorMessage,
+            boolean hasAudio,
+            Long audioDurationMs,
+            Long audioFileSize,
+            Map<String, String> speakerMapping,
+            int transcriptVersion,
+            Integer qaSourceVersion,
+            boolean transcriptStale,
+            boolean qaManuallyModified,
+            int qaCount,
+            String summaryNotes,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt) {
+        this(id, company, position, roundName, interviewType, expectedSpeakerCount, interviewTime,
+                resultStatus, analysisStatus, lastErrorMessage, hasAudio, audioDurationMs, audioFileSize,
+                speakerMapping, transcriptVersion, qaSourceVersion, transcriptStale, qaManuallyModified,
+                qaCount, summaryNotes, createdAt, updatedAt, null, null);
+    }
 }

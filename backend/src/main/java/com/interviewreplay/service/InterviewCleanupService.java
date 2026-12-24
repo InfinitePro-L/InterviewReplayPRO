@@ -8,15 +8,19 @@ import com.interviewreplay.common.CleanupStatus;
 import com.interviewreplay.common.ErrorCode;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.GradInterviewExt;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.entity.InterviewSummary;
+import com.interviewreplay.entity.JobInterviewExt;
 import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.integration.storage.AudioStorageService;
 import com.interviewreplay.mapper.AnalysisJobMapper;
+import com.interviewreplay.mapper.GradInterviewExtMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
 import com.interviewreplay.mapper.InterviewSummaryMapper;
+import com.interviewreplay.mapper.JobInterviewExtMapper;
 import com.interviewreplay.mapper.TranscriptSegmentMapper;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -35,6 +39,8 @@ public class InterviewCleanupService {
     private final TranscriptSegmentMapper transcriptSegmentMapper;
     private final InterviewQaMapper interviewQaMapper;
     private final InterviewSummaryMapper interviewSummaryMapper;
+    private final JobInterviewExtMapper jobInterviewExtMapper;
+    private final GradInterviewExtMapper gradInterviewExtMapper;
     private final AudioStorageService audioStorageService;
 
     public InterviewCleanupService(
@@ -44,7 +50,18 @@ public class InterviewCleanupService {
             InterviewQaMapper interviewQaMapper,
             AudioStorageService audioStorageService) {
         this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper,
-                interviewQaMapper, null, audioStorageService);
+                interviewQaMapper, null, null, null, audioStorageService);
+    }
+
+    public InterviewCleanupService(
+            InterviewRecordMapper interviewRecordMapper,
+            AnalysisJobMapper analysisJobMapper,
+            TranscriptSegmentMapper transcriptSegmentMapper,
+            InterviewQaMapper interviewQaMapper,
+            InterviewSummaryMapper interviewSummaryMapper,
+            AudioStorageService audioStorageService) {
+        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper,
+                interviewQaMapper, interviewSummaryMapper, null, null, audioStorageService);
     }
 
     @Autowired
@@ -54,12 +71,16 @@ public class InterviewCleanupService {
             TranscriptSegmentMapper transcriptSegmentMapper,
             InterviewQaMapper interviewQaMapper,
             InterviewSummaryMapper interviewSummaryMapper,
+            JobInterviewExtMapper jobInterviewExtMapper,
+            GradInterviewExtMapper gradInterviewExtMapper,
             AudioStorageService audioStorageService) {
         this.interviewRecordMapper = interviewRecordMapper;
         this.analysisJobMapper = analysisJobMapper;
         this.transcriptSegmentMapper = transcriptSegmentMapper;
         this.interviewQaMapper = interviewQaMapper;
         this.interviewSummaryMapper = interviewSummaryMapper;
+        this.jobInterviewExtMapper = jobInterviewExtMapper;
+        this.gradInterviewExtMapper = gradInterviewExtMapper;
         this.audioStorageService = audioStorageService;
     }
 
@@ -122,6 +143,16 @@ public class InterviewCleanupService {
                 interviewSummaryMapper.delete(
                         Wrappers.<InterviewSummary>lambdaQuery()
                                 .eq(InterviewSummary::getInterviewId, interviewId));
+            }
+            if (jobInterviewExtMapper != null) {
+                jobInterviewExtMapper.delete(
+                        Wrappers.<JobInterviewExt>lambdaQuery()
+                                .eq(JobInterviewExt::getInterviewId, interviewId));
+            }
+            if (gradInterviewExtMapper != null) {
+                gradInterviewExtMapper.delete(
+                        Wrappers.<GradInterviewExt>lambdaQuery()
+                                .eq(GradInterviewExt::getInterviewId, interviewId));
             }
 
             deleteOssObjectIfPresent(record.getOriginalAudioKey());

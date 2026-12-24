@@ -1,266 +1,179 @@
 <template>
   <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-    <!-- 顶部操作与状态条 -->
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-2.5">
-      <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-        <span class="font-medium text-slate-700">{{ sceneLabel }} · 智能摘要</span>
-        <span
-          v-if="summary?.hasContent && summary.sourceTranscriptVersion !== null"
-          class="rounded bg-slate-200/70 px-1.5 py-0.5 text-[11px] text-slate-600 tabular-nums"
-        >
-          基于逐字稿 v{{ summary.sourceTranscriptVersion }}
-        </span>
-        <span
-          v-if="summary?.manuallyModified"
-          class="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800"
-        >
-          已人工修订
-        </span>
-      </div>
-
-      <div class="flex items-center gap-2">
-        <el-button
-          v-if="canGenerate"
-          size="small"
-          :type="summary?.hasContent ? 'default' : 'primary'"
-          :plain="!!summary?.hasContent"
-          :loading="generating || isGenerating"
-          @click="emit('generate', { forceRegenerate: Boolean(summary?.hasContent), isRetry: false })"
-        >
-          {{ summary?.hasContent ? '重新生成' : '生成智能摘要' }}
-        </el-button>
-      </div>
-    </div>
-
-    <!-- 主体滚动区 -->
-    <div class="flex-1 overflow-y-auto p-4 space-y-4">
-      <!-- 生成中提示条（有旧摘要时显示为只读预览态） -->
-      <el-alert
+    <div class="flex-1 overflow-y-auto p-6 space-y-5">
+      <!-- Generating Notice -->
+      <div
         v-if="isGenerating"
-        type="info"
-        show-icon
-        :closable="false"
-        :title="
-          summary?.hasContent
-            ? '正在重新生成智能摘要，旧摘要当前为只读预览态（失败时将完整保留旧内容）'
-            : '正在基于逐字稿生成智能摘要，可自由切换查看逐字稿或问答复盘...'
-        "
-      />
+        class="rounded-[12px] bg-[#F4F6FD] border border-[#D4DCFA] px-4 py-2.5 text-xs text-[#2A3791] flex items-center gap-2"
+      >
+        <span class="w-2 h-2 rounded-full bg-[#3849B8] animate-pulse shrink-0"></span>
+        <span>
+          {{
+            summary?.hasContent
+              ? '正在重新生成智能摘要，旧摘要当前为只读预览态（失败时将完整保留旧内容）'
+              : '正在基于逐字稿生成智能摘要，可自由切换查看逐字稿或问答复盘...'
+          }}
+        </span>
+      </div>
 
-      <!-- 逐字稿变更过期提示条 -->
+      <!-- Independent Summary Stale Banner -->
       <div
         v-if="!isGenerating && summary?.hasContent && summary.summaryStale"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-900"
+        class="rounded-[12px] bg-[#FCF6EC] border border-[#F0D9B5] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8F530F]"
       >
         <span>
-          逐字稿已更新（v{{ summary.sourceTranscriptVersion }} → v{{ summary.transcriptVersion }}），当前智能摘要可能已过期。
+          逐字稿已更新至 v{{ summary.transcriptVersion }}，当前摘要基于 v{{ summary.sourceTranscriptVersion }} 生成，建议按需刷新。
         </span>
-        <el-button
-          size="small"
-          type="warning"
-          plain
-          :loading="generating"
+        <button
+          v-if="canGenerate"
+          type="button"
+          :disabled="generating"
+          class="rounded-[7px] bg-white border border-[#E5C18A] px-2.5 py-1 text-[11px] font-semibold text-[#9A570E] hover:bg-[#FEF8EE] cursor-pointer disabled:opacity-60"
           @click="emit('generate', { forceRegenerate: true, isRetry: false })"
         >
-          基于最新逐字稿重新生成
-        </el-button>
+          重新生成摘要
+        </button>
       </div>
 
-      <!-- 失败提示条（保留旧内容可读） -->
+      <!-- Failure Notice -->
       <div
         v-if="summary?.status === 'FAILED'"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/80 px-3.5 py-2.5 text-xs text-rose-800"
+        class="rounded-[12px] bg-[#FDF4F3] border border-[#F0CFCB] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#9E2E2E]"
       >
         <span class="min-w-0 flex-1">
           智能摘要生成失败：{{ summary.lastErrorMessage || '请稍后重试' }}
         </span>
-        <el-button
+        <button
           v-if="canGenerate"
-          size="small"
-          type="danger"
-          plain
-          :loading="generating"
+          type="button"
+          :disabled="generating"
+          class="rounded-[7px] bg-[#BC3A3A] text-white px-2.5 py-1 text-[11px] font-semibold hover:bg-[#A63131] cursor-pointer disabled:opacity-60"
           @click="emit('generate', { forceRegenerate: true, isRetry: true })"
         >
           重试生成
-        </el-button>
+        </button>
       </div>
 
-      <!-- 首次生成中骨架屏 -->
-      <div v-if="isGenerating && !summary?.hasContent" class="rounded-xl border border-slate-200/80 bg-white p-5">
-        <el-skeleton :rows="7" animated />
+      <!-- First-time Generating Skeleton -->
+      <div v-if="isGenerating && !summary?.hasContent" class="recessed-well p-6">
+        <el-skeleton :rows="6" animated />
       </div>
 
-      <!-- 空态 -->
+      <!-- Empty State -->
       <div
         v-else-if="!summary?.hasContent"
-        class="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-8 text-center space-y-3"
+        class="recessed-well p-10 text-center space-y-3 max-w-md mx-auto mt-4"
       >
-        <div class="text-sm font-semibold text-slate-800">
+        <div class="text-sm font-semibold text-[#191C24]">
           {{ canGenerate ? '尚未生成智能摘要' : '逐字稿尚未就绪' }}
         </div>
-        <p class="mx-auto m-0 max-w-md text-xs leading-relaxed text-slate-500">
+        <p class="m-0 text-xs leading-relaxed text-[#5E6370]">
           {{
             canGenerate
-              ? '一键生成整场面试总结、按对话阶段动态划分的章节时间轴、跨时间核心考察内容与后续关注事项，与结构化问答互补。'
-              : '完成录音转写与 AI 预校对后，即可独立触发智能摘要（与结构化问答互不依赖、支持并行生成）。'
+              ? '一键生成整场概览、章节时间线、核心议题与后续跟进线索，与结构化问答独立解耦。'
+              : '完成录音转写与 AI 预校对后，即可独立触发智能摘要生成。'
           }}
         </p>
-        <el-button
+        <button
           v-if="canGenerate"
-          type="primary"
-          :loading="generating"
+          type="button"
+          :disabled="generating"
+          class="btn-tactile-accent px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
           @click="emit('generate', { forceRegenerate: false, isRetry: false })"
         >
-          生成智能摘要
-        </el-button>
+          {{ generating ? '提交中...' : '生成智能摘要' }}
+        </button>
       </div>
 
-      <!-- 已生成内容（生成中保持只读） -->
+      <!-- Summary Content -->
       <template v-else-if="content">
-        <!-- 01 面试总结 -->
-        <section class="rounded-xl border border-slate-200/80 bg-white p-4 space-y-2.5">
+        <!-- Top Meta Row -->
+        <div
+          v-if="!summary.summaryStale"
+          class="flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div class="flex flex-wrap items-center gap-2 text-[#868B97]">
+            <span>
+              {{ sceneLabel }} · 基于逐字稿 v{{ summary.sourceTranscriptVersion ?? summary.transcriptVersion }} 生成
+            </span>
+            <span
+              v-if="summary.manuallyModified"
+              class="rounded-[6px] bg-[#FCF6EC] border border-[#F0D9B5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#9A570E]"
+            >
+              已人工修订
+            </span>
+          </div>
+          <button
+            v-if="canGenerate"
+            type="button"
+            :disabled="generating || isGenerating"
+            class="btn-tactile-ghost px-2.5 py-1 text-[11.5px] font-medium text-[#3849B8] cursor-pointer disabled:opacity-50"
+            @click="emit('generate', { forceRegenerate: true, isRetry: false })"
+          >
+            重新生成摘要
+          </button>
+        </div>
+
+        <!-- Overview -->
+        <section class="recessed-well p-5 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700 tabular-nums">
-                01
-              </span>
-              <h3 class="m-0 text-sm font-semibold text-slate-900">面试总结</h3>
-            </div>
-            <el-button
+            <div class="text-xs font-bold text-[#3849B8]">整场概览</div>
+            <button
               v-if="!editingOverview"
-              size="small"
-              link
-              type="primary"
-              :icon="Edit"
+              type="button"
               :disabled="isReadOnly"
+              class="text-[11px] font-medium text-[#5E6370] hover:text-[#3849B8] cursor-pointer disabled:opacity-40"
               @click="startEditOverview"
             >
               编辑
-            </el-button>
+            </button>
           </div>
 
           <div v-if="editingOverview" class="space-y-2">
-            <el-input
+            <textarea
               v-model="overviewDraft"
-              type="textarea"
-              :autosize="{ minRows: 3, maxRows: 8 }"
+              rows="4"
               maxlength="1000"
-              show-word-limit
+              class="bench-input !text-[13px]"
             />
             <div class="flex justify-end gap-2">
-              <el-button size="small" @click="editingOverview = false">取消</el-button>
-              <el-button
-                size="small"
-                type="primary"
-                :loading="saving"
+              <button
+                type="button"
+                class="btn-tactile-ghost px-3 py-1 text-[11px] cursor-pointer"
+                @click="editingOverview = false"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                :disabled="saving"
+                class="btn-tactile-accent px-3 py-1 text-[11px] font-semibold cursor-pointer"
                 @click="saveOverview"
               >
-                保存总结
-              </el-button>
+                保存概览
+              </button>
             </div>
           </div>
-          <p v-else class="m-0 text-sm leading-relaxed text-slate-700 whitespace-pre-wrap">
+          <p v-else class="m-0 text-[13.5px] leading-[1.78] text-[#282C36] whitespace-pre-wrap">
             {{ content.overview }}
           </p>
         </section>
 
-        <!-- 02 章节摘要 -->
-        <section class="rounded-xl border border-slate-200/80 bg-white p-4 space-y-3">
-          <div class="flex items-center gap-2">
-            <span class="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700 tabular-nums">
-              02
-            </span>
-            <h3 class="m-0 text-sm font-semibold text-slate-900">章节摘要</h3>
-            <span class="text-xs text-slate-400">点击时间定位跳转原声与逐字稿</span>
-          </div>
-
-          <div class="space-y-2.5">
+        <!-- Topic Groups -->
+        <section v-if="content.topicGroups.length > 0" class="space-y-2.5">
+          <div class="text-xs font-bold text-[#191C24]">核心议题</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div
-              v-for="ch in content.chapters"
-              :key="ch.id"
-              class="rounded-lg border border-slate-100 bg-slate-50/70 p-3 space-y-1.5 transition hover:border-indigo-200/80"
+              v-for="(g, idx) in content.topicGroups"
+              :key="`${g.name}-${idx}`"
+              class="recessed-well p-3.5 space-y-2"
             >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700 tabular-nums hover:bg-indigo-100 transition cursor-pointer border-0"
-                  @click="emit('jump-anchor', { startMs: ch.startMs, startSeqId: ch.startSeqId, endSeqId: ch.endSeqId })"
-                >
-                  <span>{{ formatRange(ch.startMs, ch.endMs) }}</span>
-                </button>
-
-                <el-button
-                  v-if="editingChapterId !== ch.id"
-                  size="small"
-                  link
-                  type="primary"
-                  :icon="Edit"
-                  :disabled="isReadOnly"
-                  @click="startEditChapter(ch)"
-                >
-                  编辑
-                </el-button>
-              </div>
-
-              <div v-if="editingChapterId === ch.id" class="space-y-2 pt-1">
-                <el-input
-                  v-model="chapterDraft.title"
-                  size="small"
-                  maxlength="128"
-                  placeholder="章节标题"
-                />
-                <el-input
-                  v-model="chapterDraft.summary"
-                  type="textarea"
-                  :autosize="{ minRows: 2, maxRows: 5 }"
-                  maxlength="500"
-                  placeholder="章节简介"
-                />
-                <div class="flex justify-end gap-2">
-                  <el-button size="small" @click="editingChapterId = null">取消</el-button>
-                  <el-button
-                    size="small"
-                    type="primary"
-                    :loading="saving"
-                    @click="saveChapter(ch.id)"
-                  >
-                    保存章节
-                  </el-button>
-                </div>
-              </div>
-              <template v-else>
-                <div class="text-sm font-semibold text-slate-900">{{ ch.title }}</div>
-                <p class="m-0 text-xs leading-relaxed text-slate-600">{{ ch.summary }}</p>
-              </template>
-            </div>
-          </div>
-        </section>
-
-        <!-- 03 核心考察内容 -->
-        <section class="rounded-xl border border-slate-200/80 bg-white p-4 space-y-3">
-          <div class="flex items-center gap-2">
-            <span class="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700 tabular-nums">
-              03
-            </span>
-            <h3 class="m-0 text-sm font-semibold text-slate-900">核心考察内容</h3>
-          </div>
-
-          <div v-if="content.topicGroups.length === 0" class="text-xs text-slate-400">
-            暂未归纳出独立知识主题
-          </div>
-          <div v-else class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div
-              v-for="(group, idx) in content.topicGroups"
-              :key="`${group.name}-${idx}`"
-              class="rounded-lg border border-slate-100 bg-slate-50/70 p-3 space-y-2"
-            >
-              <div class="text-xs font-semibold text-slate-800">{{ group.name }}</div>
+              <div class="text-xs font-semibold text-[#343844]">{{ g.name }}</div>
               <div class="flex flex-wrap gap-1.5">
                 <span
-                  v-for="(pt, pIdx) in group.points"
+                  v-for="(pt, pIdx) in g.points"
                   :key="`${pt}-${pIdx}`"
-                  class="rounded-md border border-slate-200/80 bg-white px-2 py-0.5 text-xs text-slate-700"
+                  class="rounded-[6px] bg-white border border-[#E5E2DA] px-2 py-0.5 text-[11px] text-[#4F5461]"
                 >
                   {{ pt }}
                 </span>
@@ -269,39 +182,107 @@
           </div>
         </section>
 
-        <!-- 04 后续关注事项 -->
-        <section class="rounded-xl border border-slate-200/80 bg-white p-4 space-y-3">
-          <div class="flex items-center gap-2">
-            <span class="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700 tabular-nums">
-              04
-            </span>
-            <h3 class="m-0 text-sm font-semibold text-slate-900">后续关注事项</h3>
+        <!-- Chapter Timeline -->
+        <section v-if="content.chapters.length > 0" class="space-y-3">
+          <div class="flex items-baseline gap-2">
+            <span class="text-xs font-bold text-[#191C24]">章节时间线</span>
+            <span class="text-[11px] text-[#868B97]">点击时间戳回听原声并定位逐字稿</span>
           </div>
+          <div class="relative pl-5 space-y-3">
+            <div class="absolute left-[6px] top-2 bottom-2 w-px border-l border-dashed border-[#CFCBC0]"></div>
+            <div v-for="ch in content.chapters" :key="ch.id" class="relative">
+              <span class="absolute -left-[19px] top-3 w-2.5 h-2.5 rounded-full bg-white border-2 border-[#D44A2E]"></span>
+              <div class="recessed-well p-3.5 space-y-1.5 hover:!border-[#CFCBC0] transition">
+                <div class="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    class="mono text-[11px] font-semibold text-[#C53F24] hover:underline cursor-pointer"
+                    @click="
+                      emit('jump-anchor', {
+                        startMs: ch.startMs,
+                        startSeqId: ch.startSeqId,
+                        endSeqId: ch.endSeqId,
+                      })
+                    "
+                  >
+                    ▶ {{ formatRange(ch.startMs, ch.endMs) }}
+                  </button>
+                  <button
+                    v-if="editingChapterId !== ch.id"
+                    type="button"
+                    :disabled="isReadOnly"
+                    class="text-[11px] text-[#868B97] hover:text-[#3849B8] cursor-pointer disabled:opacity-40"
+                    @click="startEditChapter(ch)"
+                  >
+                    编辑
+                  </button>
+                </div>
 
-          <div
-            v-if="
-              content.followUps.explicitItems.length === 0 &&
-              content.followUps.reviewClues.length === 0
-            "
-            class="text-xs text-slate-400"
-          >
-            本场面试未提取到明确的后续待办或薄弱复习线索
+                <div v-if="editingChapterId === ch.id" class="space-y-2 pt-1">
+                  <input
+                    v-model="chapterDraft.title"
+                    maxlength="128"
+                    class="bench-input !h-8 !text-xs"
+                    placeholder="章节标题"
+                  />
+                  <textarea
+                    v-model="chapterDraft.summary"
+                    rows="2"
+                    maxlength="500"
+                    class="bench-input !text-xs"
+                    placeholder="章节简介"
+                  />
+                  <div class="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      class="btn-tactile-ghost px-2.5 py-1 text-[11px] cursor-pointer"
+                      @click="editingChapterId = null"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      :disabled="saving"
+                      class="btn-tactile-accent px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                      @click="saveChapter(ch.id)"
+                    >
+                      保存章节
+                    </button>
+                  </div>
+                </div>
+                <template v-else>
+                  <div class="text-sm font-bold text-[#191C24]">{{ ch.title }}</div>
+                  <p class="m-0 text-xs text-[#5E6370] leading-relaxed">{{ ch.summary }}</p>
+                </template>
+              </div>
+            </div>
           </div>
+        </section>
 
-          <!-- 面试中明确提及 -->
-          <div v-if="content.followUps.explicitItems.length > 0" class="space-y-2">
-            <div class="text-xs font-semibold text-slate-700">面试中明确提及</div>
+        <!-- Follow-ups & Review Clues -->
+        <section
+          v-if="
+            content.followUps.explicitItems.length > 0 ||
+            content.followUps.reviewClues.length > 0
+          "
+          class="space-y-2.5"
+        >
+          <div class="text-xs font-bold text-[#191C24]">后续跟进与复习线索</div>
+          <div class="space-y-2">
             <div
               v-for="item in content.followUps.explicitItems"
               :key="item.id"
-              class="flex items-start justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2"
+              class="recessed-well p-3.5 flex items-start justify-between gap-3 text-xs"
             >
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="text-xs leading-relaxed text-slate-800">{{ item.text }}</div>
+              <div class="text-[#191C24] leading-relaxed min-w-0 flex-1">
+                <span class="font-semibold text-[#1B7A6E] mr-1.5">明确待办</span>
+                <span>{{ item.text }}</span>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
                 <button
                   v-if="item.startSeqId !== null"
                   type="button"
-                  class="inline-flex items-center rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 tabular-nums hover:bg-indigo-100 border-0 cursor-pointer"
+                  class="mono text-[11px] font-medium text-[#C53F24] hover:underline cursor-pointer"
                   @click="
                     emit('jump-anchor', {
                       startMs: item.startMs,
@@ -310,41 +291,37 @@
                     })
                   "
                 >
-                  定位原文 {{ formatRange(item.startMs, item.endMs) }}
+                  ▶ {{ formatMs(item.startMs) }}
+                </button>
+                <button
+                  type="button"
+                  :disabled="isReadOnly || saving"
+                  title="删除此条"
+                  class="text-[#9A9EA8] hover:text-[#BC3A3A] cursor-pointer disabled:opacity-40"
+                  @click="deleteFollowUp(item.id)"
+                >
+                  ×
                 </button>
               </div>
-              <el-button
-                size="small"
-                link
-                type="danger"
-                :icon="Delete"
-                :disabled="isReadOnly || saving"
-                title="删除此条（同步从导出中移除）"
-                @click="deleteFollowUp(item.id)"
-              />
             </div>
-          </div>
 
-          <!-- 复习线索（有原文依据） -->
-          <div v-if="content.followUps.reviewClues.length > 0" class="space-y-2">
-            <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-              <span>待确认复习线索</span>
-              <span class="text-[11px] font-normal text-slate-400">基于原文卡顿/追问线索提取，可按需删除</span>
-            </div>
             <div
               v-for="clue in content.followUps.reviewClues"
               :key="clue.id"
-              class="flex items-start justify-between gap-2 rounded-lg border border-amber-100 bg-amber-50/40 px-3 py-2"
+              class="recessed-well p-3.5 flex items-start justify-between gap-3 text-xs"
             >
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="text-xs font-medium leading-relaxed text-slate-800">{{ clue.text }}</div>
-                <div class="text-[11px] leading-relaxed text-slate-500">
-                  原文依据：{{ clue.evidence }}
+              <div class="space-y-0.5 min-w-0 flex-1">
+                <div class="text-[#191C24] leading-relaxed">
+                  <span class="font-semibold text-[#B55E22] mr-1.5">复盘线索</span>
+                  <span>{{ clue.text }}</span>
                 </div>
+                <div v-if="clue.evidence" class="text-[#7D828F]">依据：{{ clue.evidence }}</div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
                 <button
                   v-if="clue.startSeqId !== null"
                   type="button"
-                  class="inline-flex items-center rounded bg-amber-100/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 tabular-nums hover:bg-amber-200/80 border-0 cursor-pointer"
+                  class="mono text-[11px] font-medium text-[#C53F24] hover:underline cursor-pointer"
                   @click="
                     emit('jump-anchor', {
                       startMs: clue.startMs,
@@ -353,18 +330,18 @@
                     })
                   "
                 >
-                  回听原声 {{ formatRange(clue.startMs, clue.endMs) }}
+                  ▶ {{ formatMs(clue.startMs) }}
+                </button>
+                <button
+                  type="button"
+                  :disabled="isReadOnly || saving"
+                  title="删除此条"
+                  class="text-[#9A9EA8] hover:text-[#BC3A3A] cursor-pointer disabled:opacity-40"
+                  @click="deleteFollowUp(clue.id)"
+                >
+                  ×
                 </button>
               </div>
-              <el-button
-                size="small"
-                link
-                type="danger"
-                :icon="Delete"
-                :disabled="isReadOnly || saving"
-                title="删除此条（同步从导出中移除）"
-                @click="deleteFollowUp(clue.id)"
-              />
             </div>
           </div>
         </section>
@@ -376,7 +353,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Delete, Edit } from '@element-plus/icons-vue'
 import type {
   SmartSummaryView,
   SummaryChapter,

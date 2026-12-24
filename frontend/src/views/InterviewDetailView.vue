@@ -1,116 +1,108 @@
 <template>
-  <div class="flex h-screen flex-col overflow-hidden bg-slate-50">
-    <!-- 顶部粘性头部 + 播放器 -->
-    <header class="shrink-0 border-b border-slate-200/80 bg-white px-6 py-3 shadow-sm">
-      <div class="mx-auto max-w-[1440px] space-y-3">
-        <!-- 第一行：返回、标题、状态与主操作 -->
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex min-w-0 items-center gap-3">
-            <el-button size="small" :icon="ArrowLeft" @click="goBack">返回列表</el-button>
-            <div v-if="detail" class="flex min-w-0 flex-wrap items-center gap-2">
-              <span
-                class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
-                :class="sceneMeta.badgeClass"
-              >
-                {{ sceneMeta.label }}
-              </span>
-              <h1 class="m-0 truncate text-base font-semibold text-slate-900">
-                {{ detail.company }} · {{ detail.position }}
-              </h1>
-              <span class="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-                {{ detail.roundName }}
-              </span>
-              <StatusBadge :status="detail.analysisStatus" />
-              <span
-                v-if="demoActive"
-                class="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800"
-              >
-                Demo 模式
-              </span>
-            </div>
-          </div>
+  <div class="flex h-screen flex-col overflow-hidden relative">
+    <!-- Sticky Frosted Topbar -->
+    <header class="shrink-0 h-[56px] topbar-glass px-5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          class="btn-tactile-ghost inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium cursor-pointer shrink-0"
+          @click="goBack"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+          </svg>
+          <span>档案库</span>
+        </button>
 
-          <div v-if="detail" class="flex flex-wrap items-center gap-2">
-            <!-- 失败操作 -->
-            <el-button
-              v-if="isFailedStatus(detail.analysisStatus)"
-              size="small"
-              type="warning"
-              :loading="actionLoading"
-              @click="handleRetry"
-            >
-              断点重试
-            </el-button>
-            <el-button
-              v-if="detail.analysisStatus === 'PROOFREAD_FAILED'"
-              size="small"
-              plain
-              :loading="actionLoading"
-              @click="handleSkipProofread"
-            >
-              跳过校对直接查看
-            </el-button>
-
-            <!-- 方案一核心动作：触发提取 / 重新提取 -->
-            <el-button
-              v-if="canExtractQa"
-              size="small"
-              type="primary"
-              :loading="actionLoading || detail.analysisStatus === 'EXTRACTING'"
-              @click="requestExtractQa(false)"
-            >
-              {{ detail.qaCount > 0 ? '重新提取问答' : '提取结构化问答' }}
-            </el-button>
-
-            <!-- 导出 Markdown -->
-            <el-button
-              size="small"
-              :icon="Download"
-              @click="handleExportMarkdown"
-            >
-              导出 Markdown
-            </el-button>
-          </div>
+        <div v-if="detail && displayInfo" class="flex items-center gap-2.5 min-w-0">
+          <span
+            class="rounded-[6px] border px-1.5 py-0.5 text-[11px] font-semibold shrink-0"
+            :style="displayInfo.badgeStyle"
+          >
+            {{ displayInfo.sceneBadgeLabel }}
+          </span>
+          <h1 class="m-0 text-[15px] font-bold tracking-[-0.02em] text-[#191C24] truncate">
+            {{ displayInfo.headerTitle }}
+          </h1>
+          <span
+            v-if="displayInfo.headerSub"
+            class="text-xs text-[#5E6370] truncate hidden sm:inline"
+          >
+            {{ displayInfo.headerSub }}
+          </span>
+          <span
+            class="shrink-0 inline-flex items-center gap-1.5 text-xs font-medium pl-1"
+            :style="{ color: ANALYSIS_STATUS_META[detail.analysisStatus].fg }"
+          >
+            <span
+              class="w-1.5 h-1.5 rounded-full"
+              :class="{ 'animate-pulse': ANALYSIS_STATUS_META[detail.analysisStatus].pulse }"
+              :style="{ background: ANALYSIS_STATUS_META[detail.analysisStatus].dot }"
+            ></span>
+            <span class="hidden md:inline">{{ ANALYSIS_STATUS_META[detail.analysisStatus].label }}</span>
+          </span>
+          <span
+            v-if="demoActive"
+            class="hidden lg:inline-flex items-center rounded-full bg-[#FCF6EC] border border-[#EDD3A8] px-2 py-0.5 text-[10.5px] font-medium text-[#9A570E] shrink-0"
+          >
+            Demo
+          </span>
         </div>
+      </div>
 
-        <!-- 失败提示条 -->
-        <el-alert
-          v-if="detail && isFailedStatus(detail.analysisStatus) && detail.lastErrorMessage"
-          type="error"
-          show-icon
-          :closable="false"
-          :title="`当前阶段异常：${detail.lastErrorMessage}`"
-        />
+      <div v-if="detail" class="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          class="btn-tactile-ghost hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+          @click="leftCollapsed = !leftCollapsed"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M9 4v16" />
+          </svg>
+          <span>{{ leftCollapsed ? '展开逐字稿' : '专注模式' }}</span>
+        </button>
 
-        <!-- 第二行：音频播放器 -->
-        <AudioPlayerBar
-          v-if="detail"
-          ref="playerRef"
-          :interview-id="detail.id"
-          :has-audio="detail.hasAudio"
-          :duration-ms="detail.audioDurationMs"
-          @time-update="currentAudioMs = $event"
-        />
+        <button
+          type="button"
+          class="btn-tactile-ink inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium cursor-pointer"
+          @click="handleExportMarkdown"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16" />
+          </svg>
+          <span>导出 MD</span>
+        </button>
       </div>
     </header>
 
-    <!-- 主体双栏工作区 -->
-    <main class="min-h-0 flex-1 overflow-hidden px-6 py-4">
-      <div v-if="loading" class="mx-auto max-w-[1440px]">
-        <el-skeleton :rows="8" animated class="rounded-2xl bg-white p-6" />
+    <!-- Dual-Card Workspace -->
+    <main
+      ref="wsMainRef"
+      class="flex-1 min-h-0 flex flex-col lg:flex-row px-5 pt-4 pb-24 max-w-[1440px] w-full mx-auto overflow-hidden gap-3 lg:gap-0"
+    >
+      <div v-if="loading" class="w-full bench-card p-6">
+        <el-skeleton :rows="8" animated />
       </div>
 
-      <div
-        v-else-if="detail"
-        class="mx-auto grid h-full max-w-[1440px] grid-cols-1 gap-4 lg:grid-cols-12"
-      >
-        <!-- 左栏：逐字稿区 -->
-        <div class="min-h-0 lg:col-span-5">
+      <template v-else-if="detail && displayInfo">
+        <!-- Left Card: Transcript -->
+        <div
+          v-if="!leftCollapsed"
+          :style="isDesktop ? { width: `${splitRatio}%` } : undefined"
+          class="min-h-[260px] lg:min-h-0 lg:min-w-[310px] flex flex-col shrink-0"
+        >
           <TranscriptPane
             ref="transcriptPaneRef"
             :segments="segments"
             :speaker-mapping="speakerMapping"
             :interview-type="detail.interviewType"
+            :grad-subtype="detail.gradProfile?.interviewSubtype"
+            :has-audio="detail.hasAudio"
+            :last-error-message="detail.lastErrorMessage"
+            :is-failed="isFailedStatus(detail.analysisStatus)"
+            :is-proofread-failed="detail.analysisStatus === 'PROOFREAD_FAILED'"
+            :action-loading="actionLoading"
             :transcript-version="transcriptVersion"
             :qa-source-version="qaSourceVersion"
             :transcript-stale="transcriptStale"
@@ -121,128 +113,179 @@
             @seek="handleSeekFromTranscript"
             @save="handleSaveTranscript"
             @request-reextract="requestExtractQa(false)"
+            @retry="handleRetry"
+            @skip-proofread="handleSkipProofread"
+            @request-upload-audio="jumpToUploadAudio"
           />
         </div>
 
-        <!-- 右栏：三 Tab 复盘工作区 -->
-        <section class="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm lg:col-span-7">
-          <div class="flex items-center justify-between border-b border-slate-100 px-4 pt-2">
-            <el-tabs v-model="activeTab" class="detail-tabs flex-1">
-              <el-tab-pane label="问答复盘" name="qas">
-                <template #label>
-                  <span class="inline-flex items-center gap-1.5 text-sm font-medium">
-                    <span>问答复盘</span>
-                    <span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 tabular-nums">
-                      {{ detail.qaCount }}
-                    </span>
-                  </span>
-                </template>
-              </el-tab-pane>
-              <el-tab-pane label="智能摘要" name="ai-summary">
-                <template #label>
-                  <span class="inline-flex items-center gap-1.5 text-sm font-medium">
-                    <span>智能摘要</span>
-                    <span
-                      v-if="smartSummary?.status === 'GENERATING'"
-                      class="h-2 w-2 rounded-full bg-indigo-500 animate-pulse"
-                      title="正在生成"
-                    />
-                    <span
-                      v-else-if="smartSummary?.status === 'FAILED'"
-                      class="h-2 w-2 rounded-full bg-rose-500"
-                      title="生成失败"
-                    />
-                    <span
-                      v-else-if="smartSummary?.hasContent && smartSummary.summaryStale"
-                      class="h-2 w-2 rounded-full bg-amber-500"
-                      title="逐字稿已更新，摘要待更新"
-                    />
-                  </span>
-                </template>
-              </el-tab-pane>
-              <el-tab-pane label="场次信息与笔记" name="meta" />
-            </el-tabs>
+        <!-- Draggable Split Handle (Desktop) -->
+        <div
+          v-if="!leftCollapsed"
+          class="split-handle hidden lg:flex"
+          :class="{ dragging: draggingSplit }"
+          title="拖拽调整双栏宽度"
+          @mousedown="startDragSplit"
+        />
 
-            <el-button
-              v-if="activeTab === 'qas'"
-              size="small"
-              type="primary"
-              plain
-              :icon="Plus"
-              class="mb-2"
-              @click="openCreateQa"
-            >
-              手动新增问答
-            </el-button>
+        <!-- Right Card: QA / Smart Summary / Meta -->
+        <section class="bench-card flex-1 min-w-0 min-h-0 flex flex-col">
+          <!-- Recessed Tab Header -->
+          <div class="shrink-0 px-6 py-3 border-b border-[#EFECE4] bg-[#FAF9F6] flex flex-wrap items-center justify-between gap-2">
+            <div class="recessed-tray !rounded-full p-1 inline-flex items-center gap-0.5 text-xs">
+              <button
+                type="button"
+                class="px-3.5 py-1 rounded-full transition cursor-pointer"
+                :class="
+                  activeTab === 'qas'
+                    ? 'bg-white text-[#191C24] font-semibold shadow-sm'
+                    : 'text-[#5E6370] hover:text-[#191C24]'
+                "
+                @click="activeTab = 'qas'"
+              >
+                问答复盘 ({{ detail.qaCount }})
+              </button>
+              <button
+                type="button"
+                class="px-3.5 py-1 rounded-full transition cursor-pointer inline-flex items-center gap-1.5"
+                :class="
+                  activeTab === 'ai-summary'
+                    ? 'bg-white text-[#191C24] font-semibold shadow-sm'
+                    : 'text-[#5E6370] hover:text-[#191C24]'
+                "
+                @click="activeTab = 'ai-summary'"
+              >
+                <span>智能摘要</span>
+                <span
+                  v-if="smartSummary?.status === 'GENERATING'"
+                  class="w-1.5 h-1.5 rounded-full bg-[#3849B8] animate-pulse"
+                  title="正在生成"
+                />
+                <span
+                  v-else-if="smartSummary?.status === 'FAILED'"
+                  class="w-1.5 h-1.5 rounded-full bg-[#BC3A3A]"
+                  title="生成失败"
+                />
+                <span
+                  v-else-if="smartSummary?.hasContent && smartSummary.summaryStale"
+                  class="w-1.5 h-1.5 rounded-full bg-[#B86B14]"
+                  title="逐字稿已更新，摘要待更新"
+                />
+              </button>
+              <button
+                type="button"
+                class="px-3.5 py-1 rounded-full transition cursor-pointer inline-flex items-center gap-1.5"
+                :class="
+                  activeTab === 'meta'
+                    ? 'bg-white text-[#191C24] font-semibold shadow-sm'
+                    : 'text-[#5E6370] hover:text-[#191C24]'
+                "
+                @click="activeTab = 'meta'"
+              >
+                <span>场次元数据与笔记</span>
+                <span
+                  v-if="isLegacyUnknownGrad"
+                  class="w-1.5 h-1.5 rounded-full bg-[#B86B14]"
+                  title="历史记录，可补全面试形式"
+                />
+              </button>
+            </div>
           </div>
 
-          <!-- Tab 1: 问答复盘 -->
-          <div v-if="activeTab === 'qas'" class="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <!-- 单场快速筛选条 -->
-            <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-2.5">
-              <el-checkbox v-model="qaFilters.starredOnly" @change="fetchQas">
-                仅看标星
-              </el-checkbox>
+          <!-- Tab 1: QAs -->
+          <div v-if="activeTab === 'qas'" class="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <!-- QA Filter & Action Bar -->
+            <div class="shrink-0 px-6 py-2.5 border-b border-[#EFECE4] bg-[#FAF9F6]/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <label class="inline-flex items-center gap-1.5 text-[#5E6370] cursor-pointer select-none">
+                  <input
+                    v-model="qaFilters.starredOnly"
+                    type="checkbox"
+                    class="accent-[#3849B8] cursor-pointer"
+                    @change="fetchQas"
+                  />
+                  <span>仅看标星</span>
+                </label>
 
-              <el-select
-                v-model="qaFilters.masteryStatus"
-                size="small"
-                placeholder="掌握状态"
-                clearable
-                class="!w-28"
-                @change="fetchQas"
-              >
-                <el-option label="待复盘" value="TODO" />
-                <el-option label="已整理" value="ORGANIZED" />
-                <el-option label="已掌握" value="MASTERED" />
-              </el-select>
+                <select
+                  v-model="qaFilters.masteryStatus"
+                  class="bench-input !h-7 !w-auto !text-[11.5px] !py-0 !pl-2.5 !pr-7"
+                  @change="fetchQas"
+                >
+                  <option value="">掌握状态：全部</option>
+                  <option value="TODO">待复盘</option>
+                  <option value="ORGANIZED">已整理</option>
+                  <option value="MASTERED">已掌握</option>
+                </select>
 
-              <el-select
-                v-model="qaFilters.category"
-                size="small"
-                placeholder="环节分类"
-                clearable
-                class="!w-32"
-                @change="fetchQas"
-              >
-                <el-option v-for="cat in sceneMeta.categories" :key="cat" :label="cat" :value="cat" />
-              </el-select>
+                <select
+                  v-model="qaFilters.category"
+                  class="bench-input !h-7 !w-auto !text-[11.5px] !py-0 !pl-2.5 !pr-7"
+                  @change="fetchQas"
+                >
+                  <option value="">环节分类：全部</option>
+                  <option v-for="cat in sceneMeta.categories" :key="cat" :value="cat">
+                    {{ cat }}
+                  </option>
+                </select>
 
-              <el-button
-                v-if="qaFilters.starredOnly || qaFilters.masteryStatus || qaFilters.category"
-                size="small"
-                link
-                @click="resetQaFilters"
-              >
-                重置筛选
-              </el-button>
+                <button
+                  v-if="qaFilters.starredOnly || qaFilters.masteryStatus || qaFilters.category"
+                  type="button"
+                  class="text-[11px] text-[#3849B8] hover:underline cursor-pointer"
+                  @click="resetQaFilters"
+                >
+                  重置
+                </button>
+              </div>
 
-              <span class="ml-auto text-xs text-slate-400">
-                显示 {{ qas.length }} / {{ detail.qaCount }} 题
-              </span>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="btn-tactile-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium cursor-pointer"
+                  @click="openCreateQa"
+                >
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" d="M12 5v14M5 12h14" />
+                  </svg>
+                  <span>手动新增问答</span>
+                </button>
+
+                <button
+                  v-if="canExtractQa && detail.qaCount > 0"
+                  type="button"
+                  :disabled="actionLoading || detail.analysisStatus === 'EXTRACTING'"
+                  class="btn-tactile-ghost px-2.5 py-1 text-[11.5px] font-medium text-[#3849B8] cursor-pointer disabled:opacity-50"
+                  @click="requestExtractQa(false)"
+                >
+                  {{ detail.analysisStatus === 'EXTRACTING' ? '提取中...' : '重新提取问答' }}
+                </button>
+              </div>
             </div>
 
-            <!-- 问答卡片滚动区 -->
-            <div class="flex-1 overflow-y-auto p-4 space-y-3">
-              <!-- 待提取问答引导 -->
+            <!-- QA Scrollable List -->
+            <div class="flex-1 overflow-y-auto p-6 space-y-4">
               <div
                 v-if="qas.length === 0 && detail.analysisStatus === 'READY_FOR_EXTRACT'"
-                class="rounded-xl border border-indigo-200 bg-indigo-50/50 p-6 text-center space-y-3"
+                class="recessed-well p-10 text-center space-y-3 max-w-md mx-auto mt-4"
               >
-                <div class="text-sm font-semibold text-indigo-900">
-                  逐字稿已就绪，请先在左侧全量查看或按需微调
-                </div>
-                <p class="m-0 text-xs text-indigo-700">
-                  确认文稿无误后，点击下方按钮即可基于当前逐字稿提取整场面试的扁平结构化问答列表。
+                <div class="text-sm font-semibold text-[#191C24]">尚未提取结构化问答</div>
+                <p class="m-0 text-xs text-[#5E6370] leading-relaxed">
+                  核对完左侧逐字稿后，即可触发 Stage 2 结构化问答提取。
                 </p>
-                <el-button type="primary" :loading="actionLoading" @click="requestExtractQa(false)">
-                  提取结构化问答
-                </el-button>
+                <button
+                  type="button"
+                  :disabled="actionLoading"
+                  class="btn-tactile-accent px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  @click="requestExtractQa(false)"
+                >
+                  {{ actionLoading ? '提交中...' : '提取结构化问答' }}
+                </button>
               </div>
 
               <div
                 v-else-if="qas.length === 0"
-                class="py-16 text-center text-sm text-slate-400"
+                class="py-16 text-center text-xs text-[#868B97]"
               >
                 {{
                   detail.analysisStatus === 'EXTRACTING'
@@ -261,16 +304,16 @@
                 @change-mastery="handleChangeMastery"
                 @save-notes="handleSaveQaNotes"
                 @edit="openEditQa"
-                @delete="handleDeleteQa"
+                @delete="openDeleteQaConfirm"
               />
             </div>
           </div>
 
-          <!-- Tab 2: 智能摘要 -->
+          <!-- Tab 2: Smart Summary -->
           <SmartSummaryPane
             v-else-if="activeTab === 'ai-summary'"
             :summary="smartSummary"
-            :scene-label="sceneMeta.label"
+            :scene-label="displayInfo.preset.title"
             :can-generate="canGenerateSummary"
             :generating="summaryActionLoading"
             :saving="savingSummary"
@@ -279,258 +322,387 @@
             @jump-anchor="handleJumpFromSummaryAnchor"
           />
 
-          <!-- Tab 3: 场次信息与笔记 -->
-          <div v-else class="flex-1 overflow-y-auto p-5 space-y-6">
-            <el-form label-position="top" class="max-w-2xl space-y-2">
-              <div class="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600">
-                <div>
-                  <span class="text-slate-400">面试场景：</span>
-                  <span class="font-medium text-slate-800">{{ sceneMeta.label }}</span>
+          <!-- Tab 3: Metadata & Notes -->
+          <div v-else class="flex-1 overflow-y-auto p-6">
+            <div class="max-w-xl space-y-5">
+              <div class="flex items-center justify-between gap-3">
+                <div class="space-y-0.5">
+                  <div class="text-xs font-bold text-[#191C24]">
+                    场次元数据 · {{ displayInfo.preset.title }}
+                  </div>
+                  <div class="text-[11px] text-[#868B97]">
+                    ASR 说话人数：{{ formatSpeakerCount(detail.expectedSpeakerCount) }}（顶层场景与说话人数建档后不可修改）
+                  </div>
                 </div>
-                <div>
-                  <span class="text-slate-400">ASR 说话人数：</span>
-                  <span class="font-medium text-slate-800">{{ formatSpeakerCount(detail.expectedSpeakerCount) }}</span>
-                </div>
-                <span class="ml-auto text-[11px] text-slate-400">场景与说话人数建档后不可修改</span>
+                <button
+                  type="button"
+                  :disabled="savingMeta"
+                  class="btn-tactile-ink px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60 shrink-0"
+                  @click="handleSaveMeta"
+                >
+                  {{ savingMeta ? '保存中...' : '保存修改' }}
+                </button>
               </div>
 
-              <div class="grid grid-cols-2 gap-4">
-                <el-form-item :label="sceneMeta.companyLabel">
-                  <el-input v-model="metaForm.company" />
-                </el-form-item>
-                <el-form-item :label="sceneMeta.positionLabel">
-                  <el-input v-model="metaForm.position" />
-                </el-form-item>
+              <!-- Legacy UNKNOWN Grad Record Guidance -->
+              <div
+                v-if="isLegacyUnknownGrad"
+                class="rounded-[10px] bg-[#FCF6EC] border border-[#F0D9B5] px-3.5 py-2.5 text-xs text-[#8F530F] leading-relaxed"
+              >
+                该档案为历史版本无损迁移记录，当前面试形式为「历史未知」。你可在下方「面试形式」中补全为学院统一面试或导师单独面试。
               </div>
 
-              <div class="grid grid-cols-3 gap-4">
-                <el-form-item :label="sceneMeta.roundLabel">
-                  <el-input v-model="metaForm.roundName" />
-                </el-form-item>
-                <el-form-item :label="sceneMeta.timeLabel">
-                  <el-date-picker
+              <!-- TECH_JOB Metadata Form -->
+              <div v-if="detail.interviewType === 'TECH_JOB'" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                <div>
+                  <label class="block text-[#5E6370] mb-1">
+                    公司名称 <span class="text-[#BC3A3A]">*</span>
+                  </label>
+                  <input v-model="metaForm.company" maxlength="128" class="bench-input" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">部门 / 团队</label>
+                  <input v-model="metaForm.department" maxlength="128" class="bench-input" placeholder="选填" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">
+                    岗位名称 <span class="text-[#BC3A3A]">*</span>
+                  </label>
+                  <input v-model="metaForm.position" maxlength="128" class="bench-input" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">岗位方向</label>
+                  <input v-model="metaForm.jobDirection" maxlength="64" class="bench-input" placeholder="选填" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">招聘类型</label>
+                  <select v-model="metaForm.recruitmentType" class="bench-input">
+                    <option v-for="o in RECRUITMENT_TYPE_OPTIONS" :key="o.value" :value="o.value">
+                      {{ o.label }}
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">工作地点</label>
+                  <input v-model="metaForm.workLocation" maxlength="64" class="bench-input" placeholder="选填" />
+                </div>
+              </div>
+
+              <!-- GRAD_RECOMMENDATION Metadata Form -->
+              <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                <div>
+                  <label class="block text-[#5E6370] mb-1">
+                    院校名称 <span class="text-[#BC3A3A]">*</span>
+                  </label>
+                  <input v-model="metaForm.university" maxlength="128" class="bench-input" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">学院 / 院系</label>
+                  <input v-model="metaForm.school" maxlength="128" class="bench-input" placeholder="选填" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">面试形式</label>
+                  <select v-model="metaForm.interviewSubtype" class="bench-input">
+                    <option
+                      v-for="o in editableGradSubtypes"
+                      :key="o.value"
+                      :value="o.value"
+                    >
+                      {{ o.label }}
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">推免阶段</label>
+                  <select v-model="metaForm.admissionStage" class="bench-input">
+                    <option v-for="o in ADMISSION_STAGE_OPTIONS" :key="o.value" :value="o.value">
+                      {{ o.label }}
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">导师姓名</label>
+                  <input v-model="metaForm.mentorName" maxlength="64" class="bench-input" placeholder="选填" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">实验室 / 课题组</label>
+                  <input v-model="metaForm.labName" maxlength="128" class="bench-input" placeholder="选填" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">专业名称</label>
+                  <input v-model="metaForm.major" maxlength="128" class="bench-input" placeholder="选填" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">研究方向</label>
+                  <input v-model="metaForm.researchDirection" maxlength="128" class="bench-input" placeholder="选填" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">学位类型</label>
+                  <select v-model="metaForm.degreeType" class="bench-input">
+                    <option v-for="o in DEGREE_TYPE_OPTIONS" :key="o.value" :value="o.value">
+                      {{ o.label }}
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <hr class="dash-line" />
+
+              <!-- Common Editable Fields -->
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs">
+                <div>
+                  <label class="block text-[#5E6370] mb-1">
+                    轮次 / 环节 <span class="text-[#BC3A3A]">*</span>
+                  </label>
+                  <input v-model="metaForm.roundName" maxlength="64" class="bench-input" />
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">面试时间</label>
+                  <input
                     v-model="metaForm.interviewTime"
-                    type="datetime"
-                    format="YYYY-MM-DD HH:mm"
-                    value-format="YYYY-MM-DDTHH:mm:ss"
-                    class="!w-full"
+                    type="datetime-local"
+                    class="bench-input mono !text-xs"
                   />
-                </el-form-item>
-                <el-form-item :label="sceneMeta.resultLabel">
-                  <el-select v-model="metaForm.resultStatus" class="!w-full">
-                    <el-option label="等待结果" value="PENDING" />
-                    <el-option :label="sceneMeta.passedResultLabel" value="PASSED" />
-                    <el-option label="未通过" value="FAILED" />
-                  </el-select>
-                </el-form-item>
+                </div>
+                <div>
+                  <label class="block text-[#5E6370] mb-1">面试结果</label>
+                  <select v-model="metaForm.resultStatus" class="bench-input">
+                    <option value="PENDING">{{ currentResultLabels.PENDING }}</option>
+                    <option value="PASSED">{{ currentResultLabels.PASSED }}</option>
+                    <option value="FAILED">{{ currentResultLabels.FAILED }}</option>
+                  </select>
+                </div>
               </div>
 
-              <el-form-item :label="sceneMeta.summaryLabel">
-                <el-input
+              <hr class="dash-line" />
+
+              <div>
+                <label class="block text-xs text-[#5E6370] mb-1.5">{{ sceneMeta.summaryLabel }}</label>
+                <textarea
                   v-model="metaForm.summaryNotes"
-                  type="textarea"
-                  :autosize="{ minRows: 5, maxRows: 12 }"
+                  rows="4"
+                  class="bench-input"
                   :placeholder="sceneMeta.summaryPlaceholder"
                 />
-              </el-form-item>
-
-              <div>
-                <el-button type="primary" :loading="savingMeta" @click="handleSaveMeta">
-                  保存场次信息与总结
-                </el-button>
               </div>
-            </el-form>
 
-            <!-- 补传录音区（当尚未上传录音时） -->
-            <div
-              v-if="!detail.hasAudio"
-              class="max-w-2xl rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3"
-            >
-              <div class="text-sm font-semibold text-slate-800">补传面试录音</div>
-              <p class="m-0 text-xs text-slate-500">
-                录音将上传至私有阿里云 OSS 并交由百炼 Paraformer-v2 转写、DeepSeek 增量预校对。
-              </p>
-              <input
-                ref="reuploadInputRef"
-                type="file"
-                class="hidden"
-                accept=".mp3,.m4a,.wav,.aac,.flac,.ogg"
-                @change="handleUploadAudioInDetail"
-              />
-              <el-button
-                type="primary"
-                plain
-                :loading="uploadingAudio"
-                @click="reuploadInputRef?.click()"
-              >
-                {{
-                  uploadingAudio
-                    ? uploadPercent >= 100
-                      ? '正在写入 OSS...'
-                      : `上传中 ${uploadPercent}%`
-                    : '选择录音文件并开始解析'
-                }}
-              </el-button>
-
-              <!-- 实时上传进度条 -->
+              <!-- Re-upload Audio Section -->
               <div
-                v-if="uploadingAudio"
-                class="rounded-lg border border-indigo-200/80 bg-indigo-50/60 px-3.5 py-2.5 space-y-1.5"
+                v-if="!detail.hasAudio"
+                class="recessed-well p-4 space-y-3"
               >
-                <div class="flex items-center justify-between gap-2 text-xs">
-                  <span class="truncate font-medium text-indigo-900">
-                    {{
-                      uploadPercent >= 100
-                        ? '文件已传输至服务端，正在写入私有 OSS 并启动转码...'
-                        : `正在上传：${uploadingFileName}`
-                    }}
-                  </span>
-                  <span class="shrink-0 tabular-nums font-semibold text-indigo-700">
-                    {{ uploadPercent }}%
-                  </span>
-                </div>
-                <el-progress
-                  :percentage="uploadPercent"
-                  :stroke-width="8"
-                  :show-text="false"
-                  :striped="uploadPercent >= 100"
-                  :striped-flow="uploadPercent >= 100"
+                <div class="text-xs font-bold text-[#191C24]">补传面试录音</div>
+                <p class="m-0 text-[11.5px] text-[#5E6370]">
+                  录音将通过分片直传至私有阿里云 OSS，并交由百炼 Paraformer-v2 转写、DeepSeek 增量校对。
+                </p>
+                <input
+                  ref="reuploadInputRef"
+                  type="file"
+                  class="hidden"
+                  accept=".mp3,.m4a,.wav,.aac,.flac,.ogg"
+                  @change="handleUploadAudioInDetail"
                 />
-                <div class="flex items-center justify-between text-[11px] text-indigo-700/80 tabular-nums">
-                  <span>
-                    {{ (uploadedBytes / 1024 / 1024).toFixed(2) }} /
-                    {{ (uploadTotalBytes / 1024 / 1024).toFixed(2) }} MB
-                  </span>
-                  <span>上传期间请勿离开或刷新当前页面</span>
+                <button
+                  type="button"
+                  :disabled="uploadingAudio"
+                  class="btn-tactile-accent px-3.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  @click="reuploadInputRef?.click()"
+                >
+                  {{ uploadingAudio ? `上传中 ${uploadPercent}%` : '选择录音文件并开始解析' }}
+                </button>
+
+                <div
+                  v-if="uploadingAudio"
+                  class="rounded-[10px] border border-[#D4DCFA] bg-[#F5F7FE] px-3.5 py-2.5 space-y-1.5 text-xs"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="truncate font-medium text-[#2A3791]">
+                      {{ uploadDetailStatusText }}
+                    </span>
+                    <span class="shrink-0 mono font-semibold text-[#3849B8]">{{ uploadPercent }}%</span>
+                  </div>
+                  <div class="w-full h-1.5 rounded-full bg-[#DCE2F9] overflow-hidden">
+                    <div
+                      class="h-full bg-[#3849B8] rounded-full transition-all duration-200"
+                      :style="{ width: `${uploadPercent}%` }"
+                    ></div>
+                  </div>
+                  <div class="flex items-center justify-between text-[11px] text-[#4C58A6] mono">
+                    <span>
+                      {{ (uploadedBytes / 1024 / 1024).toFixed(2) }} /
+                      {{ (uploadTotalBytes / 1024 / 1024).toFixed(2) }} MB
+                    </span>
+                    <span>上传期间请勿离开或刷新页面</span>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <!-- 解析任务日志信息 -->
-            <div class="max-w-2xl rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600 space-y-1.5">
-              <div class="font-semibold text-slate-800">解析与版本信息</div>
-              <div>当前状态：{{ ANALYSIS_STATUS_META[detail.analysisStatus].label }}（{{ detail.analysisStatus }}）</div>
-              <div>逐字稿版本：v{{ transcriptVersion }} ｜ 当前问答基于版本：{{ qaSourceVersion ?? '尚未提取' }}</div>
-              <div v-if="latestJob">
-                最近任务：#{{ latestJob.id }} · {{ latestJob.jobType }} · {{ latestJob.status }}
-                <span v-if="latestJob.errorMessage" class="text-rose-600">（{{ latestJob.errorMessage }}）</span>
-              </div>
-            </div>
-
-            <!-- 危险操作区 -->
-            <div class="max-w-2xl rounded-xl border border-rose-200 bg-rose-50/50 p-4 flex items-center justify-between gap-4">
-              <div>
-                <div class="text-sm font-semibold text-rose-800">彻底删除本场面试</div>
-                <div class="text-xs text-rose-700/80">
-                  阻断在途任务回写，并永久清理逐字稿、问答笔记及私有 OSS 录音文件。
+              <!-- Analysis & Version Info -->
+              <div class="recessed-well p-4 text-xs text-[#5E6370] space-y-1.5">
+                <div class="font-semibold text-[#191C24]">解析与版本信息</div>
+                <div>
+                  当前状态：{{ ANALYSIS_STATUS_META[detail.analysisStatus].label }}
+                  <span class="mono text-[#868B97]">({{ detail.analysisStatus }})</span>
+                </div>
+                <div class="mono">
+                  逐字稿版本：v{{ transcriptVersion }} ｜ 问答基于：{{ qaSourceVersion != null ? `v${qaSourceVersion}` : '尚未提取' }}
+                </div>
+                <div v-if="latestJob" class="mono text-[11.5px]">
+                  最近任务：#{{ latestJob.id }} · {{ latestJob.jobType }} · {{ latestJob.status }}
+                  <span v-if="latestJob.errorMessage" class="text-[#BC3A3A]">（{{ latestJob.errorMessage }}）</span>
                 </div>
               </div>
-              <el-button type="danger" plain @click="handleDeleteInterview">彻底删除</el-button>
+
+              <hr class="dash-line" />
+
+              <!-- Danger Zone -->
+              <div class="rounded-[12px] bg-[#FDF6F5] border border-[#F0D3CF] p-4 flex flex-wrap items-center justify-between gap-3">
+                <div class="space-y-0.5">
+                  <div class="text-xs font-semibold text-[#9E2E2E]">危险操作 · 彻底删除本场档案</div>
+                  <p class="m-0 text-[11.5px] text-[#7D4B4B]">
+                    将中断在途解析任务，并永久清理逐字稿、问答笔记与私有 OSS 录音，不可恢复。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="shrink-0 inline-flex items-center gap-1.5 rounded-[9px] bg-white border border-[#E6B8B2] px-3 py-1.5 text-xs font-semibold text-[#BC3A3A] hover:bg-[#BC3A3A] hover:text-white transition cursor-pointer"
+                  @click="deleteInterviewModalVisible = true"
+                >
+                  <span>彻底删除</span>
+                </button>
+              </div>
             </div>
           </div>
         </section>
-      </div>
+      </template>
     </main>
 
-    <!-- 手动新增 / 编辑问答弹窗 -->
+    <!-- Floating Audio Deck -->
+    <AudioPlayerBar
+      v-if="detail"
+      ref="playerRef"
+      :interview-id="detail.id"
+      :has-audio="detail.hasAudio"
+      :duration-ms="detail.audioDurationMs"
+      :markers="audioDeckMarkers"
+      @time-update="currentAudioMs = $event"
+      @jump-marker="handleJumpFromDeckMarker"
+      @request-upload="jumpToUploadAudio"
+    />
+
+    <!-- QA Create / Edit Modal -->
     <QaFormDialog
       v-model:visible="qaDialogVisible"
       :editing-qa="editingQa"
       :interview-type="detail?.interviewType"
+      :grad-subtype="detail?.gradProfile?.interviewSubtype"
       :saving="savingQa"
       @create="handleCreateQa"
       @update="handleUpdateQa"
     />
 
-    <!-- 二次重提人工资产保护强确认弹窗 -->
-    <el-dialog
-      v-model="overwriteDialogVisible"
-      title="确认覆盖现有问答列表？"
-      width="480px"
-    >
-      <div class="space-y-3 text-sm leading-relaxed text-slate-700">
-        <p class="m-0">
-          检测到你已对当前场次的问答列表进行过<strong>人工编辑、笔记、标星或状态标记</strong>。
-        </p>
-        <p class="m-0 text-xs text-slate-500">
-          重新提取期间旧问答仍保持可读；但新结果校验通过后将整体替换当前问答列表（若模型超时或失败，旧笔记会完好保留）。建议先导出 Markdown 备份再继续。
-        </p>
-      </div>
-      <template #footer>
-        <div class="flex items-center justify-between">
-          <el-button plain :icon="Download" @click="handleExportMarkdown">
-            先导出 Markdown 备份
-          </el-button>
-          <div class="flex gap-2">
-            <el-button @click="overwriteDialogVisible = false">取消</el-button>
-            <el-button
-              type="warning"
-              :loading="actionLoading"
-              @click="confirmOverwriteExtract"
-            >
-              确认覆盖并重新提取
-            </el-button>
-          </div>
-        </div>
-      </template>
-    </el-dialog>
+    <!-- Unified Confirm: Delete Interview Archive -->
+    <ConfirmModal
+      v-model:visible="deleteInterviewModalVisible"
+      title="彻底删除此面试档案？"
+      subtitle="此操作不可撤销，请确认目标档案"
+      :items="displayInfo ? [displayInfo.compactLabel] : []"
+      notice="确认后将阻断在途解析任务，并永久清理对应的逐字稿、结构化问答、个人复盘笔记及私有 OSS 录音文件。"
+      tone="danger"
+      confirm-text="确认彻底删除"
+      loading-text="正在删除..."
+      :loading="deletingInterview"
+      @confirm="executeDeleteInterview"
+    />
 
-    <!-- 智能摘要人工修改覆盖确认弹窗 -->
-    <el-dialog
-      v-model="summaryOverwriteDialogVisible"
-      title="确认覆盖已人工修改的智能摘要？"
-      width="480px"
+    <!-- Unified Confirm: Delete Single QA -->
+    <ConfirmModal
+      v-model:visible="deleteQaModalVisible"
+      title="删除这条结构化问答？"
+      subtitle="删除后不可撤销，不影响左侧原始逐字稿"
+      :items="pendingDeleteQa ? [`Q${String(pendingDeleteQa.sortOrder).padStart(2, '0')} · ${pendingDeleteQa.question}`] : []"
+      :notice="
+        pendingDeleteQa && (pendingDeleteQa.userNotes?.trim() || pendingDeleteQa.userReference?.trim())
+          ? '该问答包含你手动编写的复盘笔记或参考思路，删除后将一并永久移除。'
+          : undefined
+      "
+      tone="danger"
+      confirm-text="确认删除问答"
+      :loading="deletingQa"
+      @confirm="executeDeleteQa"
+    />
+
+    <!-- Unified Confirm: Re-extract QA Overwrite -->
+    <ConfirmModal
+      v-model:visible="overwriteDialogVisible"
+      title="重新提取结构化问答？"
+      :subtitle="`将基于当前逐字稿 v${transcriptVersion} 重新生成`"
+      notice="检测到当前问答包含你手动编辑、笔记、标星或状态标记。提取期间旧内容保持可读，新结果校验通过后将原子替换旧问答列表（失败不会丢失旧资产）。"
+      tone="warning"
+      confirm-text="确认覆盖并重新提取"
+      :loading="actionLoading"
+      @confirm="confirmOverwriteExtract"
     >
-      <div class="space-y-3 text-sm leading-relaxed text-slate-700">
-        <p class="m-0">
-          检测到你已对当前智能摘要进行过<strong>人工编辑或条目删除</strong>。
-        </p>
-        <p class="m-0 text-xs text-slate-500">
-          重新生成期间旧摘要将保持只读可见；仅在新结果校验通过后原子替换（若生成失败或逐字稿再次变更，原有摘要会完好保留）。建议先导出 Markdown 备份再继续。
-        </p>
-      </div>
-      <template #footer>
-        <div class="flex items-center justify-between">
-          <el-button plain :icon="Download" @click="handleExportMarkdown">
-            先导出 Markdown 备份
-          </el-button>
-          <div class="flex gap-2">
-            <el-button @click="summaryOverwriteDialogVisible = false">取消</el-button>
-            <el-button
-              type="warning"
-              :loading="summaryActionLoading"
-              @click="confirmOverwriteSummary"
-            >
-              确认覆盖并重新生成
-            </el-button>
-          </div>
-        </div>
-      </template>
-    </el-dialog>
+      <button
+        type="button"
+        class="text-xs font-medium text-[#3849B8] hover:underline cursor-pointer"
+        @click="handleExportMarkdown"
+      >
+        先导出 Markdown 备份 →
+      </button>
+    </ConfirmModal>
+
+    <!-- Unified Confirm: Regenerate Smart Summary -->
+    <ConfirmModal
+      v-model:visible="summaryOverwriteDialogVisible"
+      :title="summaryConfirmIsStrong ? '确认覆盖已人工修改的智能摘要？' : '重新生成智能摘要？'"
+      :subtitle="`将基于当前逐字稿 v${transcriptVersion} 重新生成`"
+      :notice="
+        summaryConfirmIsStrong
+          ? '检测到你已对当前智能摘要进行过人工编辑或条目删除。重新生成期间旧摘要保持只读可见，仅在新结果校验通过后原子替换（失败不会丢失旧内容）。'
+          : '将重新调用大模型替换当前摘要（生成期间旧摘要保持只读，失败不会丢失）。'
+      "
+      tone="warning"
+      :confirm-text="summaryConfirmIsStrong ? '确认覆盖并重新生成' : '确认重新生成'"
+      :loading="summaryActionLoading"
+      @confirm="confirmOverwriteSummary"
+    >
+      <button
+        v-if="summaryConfirmIsStrong"
+        type="button"
+        class="text-xs font-medium text-[#3849B8] hover:underline cursor-pointer"
+        @click="handleExportMarkdown"
+      >
+        先导出 Markdown 备份 →
+      </button>
+    </ConfirmModal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Download, Plus } from '@element-plus/icons-vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { ApiError } from '@/api/http'
 import { interviewApi, isDemoMode } from '@/api/interviews'
-import AudioPlayerBar from '@/components/AudioPlayerBar.vue'
+import AudioPlayerBar, { type AudioDeckMarker } from '@/components/AudioPlayerBar.vue'
+import ConfirmModal from '@/components/ConfirmModal.vue'
 import QaCard from '@/components/QaCard.vue'
 import QaFormDialog from '@/components/QaFormDialog.vue'
 import SmartSummaryPane from '@/components/SmartSummaryPane.vue'
-import StatusBadge from '@/components/StatusBadge.vue'
 import TranscriptPane from '@/components/TranscriptPane.vue'
 import {
   ERROR_CODES,
+  type AdmissionStage,
   type CreateQaPayload,
+  type DegreeType,
+  type GradInterviewSubtype,
   type InterviewDetail,
   type LatestJobInfo,
   type MasteryStatus,
   type QaCategory,
   type QaItem,
+  type RecruitmentType,
   type ResultStatus,
   type SmartSummaryView,
   type TranscriptSegment,
@@ -539,21 +711,30 @@ import {
   type UpdateTranscriptPayload,
 } from '@/types/interview'
 import {
+  ADMISSION_STAGE_OPTIONS,
   ANALYSIS_STATUS_META,
+  DEGREE_TYPE_OPTIONS,
   formatSpeakerCount,
+  getRecordDisplayInfo,
   getSceneMeta,
+  getScenePreset,
+  GRAD_SUBTYPE_OPTIONS,
   isFailedStatus,
   isRunningStatus,
+  RECRUITMENT_TYPE_OPTIONS,
   validateAudioFile,
 } from '@/utils/format'
+import { uploadAudioMultipart } from '@/utils/multipartUploader'
 
 const props = defineProps<{
   id: number
 }>()
 
+const route = useRoute()
 const router = useRouter()
 const demoActive = ref(isDemoMode())
 
+const wsMainRef = ref<HTMLElement | null>(null)
 const playerRef = ref<InstanceType<typeof AudioPlayerBar> | null>(null)
 const transcriptPaneRef = ref<InstanceType<typeof TranscriptPane> | null>(null)
 const reuploadInputRef = ref<HTMLInputElement | null>(null)
@@ -575,6 +756,12 @@ const currentAudioMs = ref(0)
 const activeQaId = ref<number | null>(null)
 const highlightRange = ref<{ startSeqId: number; endSeqId: number } | null>(null)
 
+// Split Pane state
+const splitRatio = ref(43)
+const leftCollapsed = ref(false)
+const draggingSplit = ref(false)
+const isDesktop = ref(typeof window !== 'undefined' ? window.innerWidth >= 1024 : true)
+
 const actionLoading = ref(false)
 const summaryActionLoading = ref(false)
 const savingSummary = ref(false)
@@ -582,6 +769,7 @@ const savingTranscript = ref(false)
 const savingMeta = ref(false)
 const savingQa = ref(false)
 const uploadingAudio = ref(false)
+const uploadDetailPhase = ref<'hashing' | 'initializing' | 'uploading' | 'completing'>('uploading')
 const uploadPercent = ref(0)
 const uploadedBytes = ref(0)
 const uploadTotalBytes = ref(0)
@@ -589,9 +777,18 @@ const uploadingFileName = ref('')
 
 const qaDialogVisible = ref(false)
 const editingQa = ref<QaItem | null>(null)
+
 const overwriteDialogVisible = ref(false)
 const summaryOverwriteDialogVisible = ref(false)
+const summaryConfirmIsStrong = ref(false)
 const pendingSummaryForceRegenerate = ref(false)
+
+const deleteInterviewModalVisible = ref(false)
+const deletingInterview = ref(false)
+
+const deleteQaModalVisible = ref(false)
+const pendingDeleteQa = ref<QaItem | null>(null)
+const deletingQa = ref(false)
 
 const qaFilters = reactive({
   starredOnly: false,
@@ -601,14 +798,82 @@ const qaFilters = reactive({
 
 const metaForm = reactive({
   company: '',
+  department: '',
   position: '',
+  jobDirection: '',
+  workLocation: '',
+  recruitmentType: 'UNKNOWN' as RecruitmentType,
+
+  university: '',
+  school: '',
+  major: '',
+  researchDirection: '',
+  degreeType: 'UNDECIDED' as DegreeType,
+  admissionStage: 'UNKNOWN' as AdmissionStage,
+  interviewSubtype: 'UNKNOWN' as GradInterviewSubtype,
+  mentorName: '',
+  labName: '',
+
   roundName: '',
   interviewTime: '',
   resultStatus: 'PENDING' as ResultStatus,
   summaryNotes: '',
 })
 
-const sceneMeta = computed(() => getSceneMeta(detail.value?.interviewType))
+const displayInfo = computed(() => (detail.value ? getRecordDisplayInfo(detail.value) : null))
+
+const sceneMeta = computed(() =>
+  getSceneMeta(detail.value?.interviewType, detail.value?.gradProfile?.interviewSubtype)
+)
+
+const isLegacyUnknownGrad = computed(
+  () =>
+    detail.value?.interviewType === 'GRAD_RECOMMENDATION' &&
+    detail.value?.gradProfile?.interviewSubtype === 'UNKNOWN'
+)
+
+const editableGradSubtypes = computed(() =>
+  GRAD_SUBTYPE_OPTIONS.filter(
+    (o) => o.value !== 'UNKNOWN' || detail.value?.gradProfile?.interviewSubtype === 'UNKNOWN'
+  )
+)
+
+const currentResultLabels = computed(() => {
+  const subtype =
+    detail.value?.interviewType === 'GRAD_RECOMMENDATION' ? metaForm.interviewSubtype : null
+  return getScenePreset(detail.value?.interviewType, subtype).resultLabels
+})
+
+const audioDeckMarkers = computed<AudioDeckMarker[]>(() => {
+  const qaMarkers: AudioDeckMarker[] = qas.value
+    .filter((q) => q.startMs !== null)
+    .map((q) => ({
+      ms: q.startMs as number,
+      label: `Q${q.sortOrder} · ${q.question}`,
+      sub: q.category,
+      startSeqId: q.startSeqId,
+      endSeqId: q.endSeqId,
+    }))
+  if (qaMarkers.length > 0) return qaMarkers
+
+  const chapters = smartSummary.value?.content?.chapters || []
+  return chapters
+    .filter((c) => c.startMs !== null)
+    .map((c) => ({
+      ms: c.startMs as number,
+      label: c.title,
+      sub: '章节',
+      startSeqId: c.startSeqId,
+      endSeqId: c.endSeqId,
+    }))
+})
+
+const uploadDetailStatusText = computed(() => {
+  if (uploadDetailPhase.value === 'hashing') return '正在计算文件指纹（MD5）...'
+  if (uploadDetailPhase.value === 'initializing') return '正在初始化分片上传会话...'
+  if (uploadDetailPhase.value === 'completing') return '正在合并分片并启动异步转码...'
+  return `正在上传：${uploadingFileName.value}`
+})
 
 const canExtractQa = computed(() => {
   if (!detail.value) return false
@@ -630,13 +895,42 @@ const canGenerateSummary = computed(() => {
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
+function toDatetimeLocalValue(iso: string | null | undefined): string {
+  if (!iso) return ''
+  return iso.slice(0, 16)
+}
+
+function normalizeIsoTime(val: string): string {
+  if (!val) return ''
+  return val.length === 16 ? `${val}:00` : val
+}
+
 function syncMetaForm(d: InterviewDetail) {
-  metaForm.company = d.company
-  metaForm.position = d.position
   metaForm.roundName = d.roundName
-  metaForm.interviewTime = d.interviewTime
+  metaForm.interviewTime = toDatetimeLocalValue(d.interviewTime)
   metaForm.resultStatus = d.resultStatus
   metaForm.summaryNotes = d.summaryNotes || ''
+
+  if (d.interviewType === 'TECH_JOB') {
+    const j = d.jobProfile
+    metaForm.company = j?.company || d.company || ''
+    metaForm.department = j?.department || ''
+    metaForm.position = j?.position || d.position || ''
+    metaForm.jobDirection = j?.jobDirection || ''
+    metaForm.workLocation = j?.workLocation || ''
+    metaForm.recruitmentType = j?.recruitmentType || 'UNKNOWN'
+  } else {
+    const g = d.gradProfile
+    metaForm.university = g?.university || d.company || ''
+    metaForm.school = g?.school || ''
+    metaForm.major = g?.major || ''
+    metaForm.researchDirection = g?.researchDirection || ''
+    metaForm.degreeType = g?.degreeType || 'UNDECIDED'
+    metaForm.admissionStage = g?.admissionStage || 'UNKNOWN'
+    metaForm.interviewSubtype = g?.interviewSubtype || 'UNKNOWN'
+    metaForm.mentorName = g?.mentorName || ''
+    metaForm.labName = g?.labName || ''
+  }
 }
 
 async function fetchTranscript() {
@@ -665,7 +959,7 @@ async function fetchSummary() {
   try {
     smartSummary.value = await interviewApi.getSummary(props.id)
   } catch {
-    // 忽略摘要加载偶发错误，避免阻塞主详情页渲染
+    // Ignore transient summary load failure
   }
 }
 
@@ -718,7 +1012,7 @@ function syncPolling() {
         if (prevStatus !== statusRes.analysisStatus && !isRunningStatus(statusRes.analysisStatus)) {
           await Promise.all([fetchTranscript(), fetchQas()])
           if (statusRes.analysisStatus === 'READY_FOR_EXTRACT') {
-            ElMessage.success('转写与 AI 预校对完成，请在左侧查看或微调文稿后提取问答')
+            ElMessage.success('转写与 AI 预校对完成，请在左侧查看或精校文稿后提取问答')
           } else if (statusRes.analysisStatus === 'COMPLETED') {
             ElMessage.success('结构化问答提取完成')
           }
@@ -732,7 +1026,7 @@ function syncPolling() {
         }
         syncPolling()
       } catch {
-        // 忽略偶发轮询网络抖动
+        // Ignore polling jitter
       }
     }, 2000)
   } else if (!running && pollTimer) {
@@ -772,6 +1066,28 @@ onBeforeRouteLeave(() => {
   return true
 })
 
+function startDragSplit(e: MouseEvent) {
+  if (!wsMainRef.value) return
+  e.preventDefault()
+  draggingSplit.value = true
+  const rect = wsMainRef.value.getBoundingClientRect()
+  const onMove = (ev: MouseEvent) => {
+    const pct = ((ev.clientX - rect.left - 20) / Math.max(rect.width - 40, 1)) * 100
+    splitRatio.value = Math.max(26, Math.min(62, pct))
+  }
+  const onUp = () => {
+    draggingSplit.value = false
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function handleResize() {
+  isDesktop.value = window.innerWidth >= 1024
+}
+
 function handleSeekFromTranscript(ms: number) {
   playerRef.value?.seekToMs(ms, true)
 }
@@ -805,6 +1121,22 @@ function handleJumpFromSummaryAnchor(anchor: {
   transcriptPaneRef.value?.scrollToSeq(anchor.startSeqId)
 }
 
+function handleJumpFromDeckMarker(marker: AudioDeckMarker) {
+  if (marker.startSeqId !== null) {
+    highlightRange.value = {
+      startSeqId: marker.startSeqId,
+      endSeqId: marker.endSeqId ?? marker.startSeqId,
+    }
+    transcriptPaneRef.value?.scrollToSeq(marker.startSeqId)
+  }
+}
+
+async function jumpToUploadAudio() {
+  activeTab.value = 'meta'
+  await nextTick()
+  reuploadInputRef.value?.click()
+}
+
 async function requestGenerateSummary(
   options: { forceRegenerate: boolean; isRetry?: boolean },
   confirmedOverwrite = false
@@ -812,14 +1144,13 @@ async function requestGenerateSummary(
   if (!detail.value) return
   const { forceRegenerate, isRetry = false } = options
 
-  // 1. 重确认：已人工修改过摘要时，直接走强确认弹窗（提供 Markdown 备份与版本号校验），避免重复弹窗
   if (smartSummary.value?.manuallyModified && !confirmedOverwrite) {
     pendingSummaryForceRegenerate.value = forceRegenerate
+    summaryConfirmIsStrong.value = true
     summaryOverwriteDialogVisible.value = true
     return
   }
 
-  // 2. 轻确认：已有摘要、未人工修改且非失败重试时，弹出精简确认防止误触消耗 Token
   if (
     !confirmedOverwrite &&
     !isRetry &&
@@ -827,27 +1158,21 @@ async function requestGenerateSummary(
     smartSummary.value?.hasContent &&
     !smartSummary.value.manuallyModified
   ) {
-    try {
-      await ElMessageBox.confirm(
-        '将重新调用大模型替换当前摘要（生成期间旧摘要保持只读，失败不会丢失），确认继续吗？',
-        '重新生成智能摘要',
-        {
-          type: 'info',
-          confirmButtonText: '确认重新生成',
-          cancelButtonText: '取消',
-        }
-      )
-    } catch {
-      return
-    }
+    pendingSummaryForceRegenerate.value = forceRegenerate
+    summaryConfirmIsStrong.value = false
+    summaryOverwriteDialogVisible.value = true
+    return
   }
 
   summaryActionLoading.value = true
   try {
     const res = await interviewApi.generateSummary(props.id, {
       forceRegenerate,
-      confirmedOverwrite,
-      expectedSummaryVersion: confirmedOverwrite ? (smartSummary.value?.summaryVersion ?? null) : null,
+      confirmedOverwrite: summaryConfirmIsStrong.value ? confirmedOverwrite : false,
+      expectedSummaryVersion:
+        summaryConfirmIsStrong.value && confirmedOverwrite
+          ? (smartSummary.value?.summaryVersion ?? null)
+          : null,
     })
     summaryOverwriteDialogVisible.value = false
     if (res.reused && res.summary) {
@@ -865,6 +1190,7 @@ async function requestGenerateSummary(
   } catch (err) {
     if (err instanceof ApiError && err.code === ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED) {
       pendingSummaryForceRegenerate.value = forceRegenerate
+      summaryConfirmIsStrong.value = true
       await fetchSummary()
       summaryOverwriteDialogVisible.value = true
       return
@@ -880,7 +1206,10 @@ async function requestGenerateSummary(
 }
 
 function confirmOverwriteSummary() {
-  requestGenerateSummary({ forceRegenerate: pendingSummaryForceRegenerate.value, isRetry: true }, true)
+  requestGenerateSummary(
+    { forceRegenerate: pendingSummaryForceRegenerate.value, isRetry: true },
+    true
+  )
 }
 
 async function handleUpdateSummary(payload: UpdateSummaryPayload) {
@@ -911,7 +1240,7 @@ async function handleSaveTranscript(payload: UpdateTranscriptPayload) {
       detail.value.transcriptStale = res.transcriptStale
     }
     await Promise.all([fetchTranscript(), fetchSummary()])
-    ElMessage.success('逐字稿校对已保存')
+    ElMessage.success(`逐字稿精校已保存（v${res.transcriptVersion}）`)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存逐字稿失败')
   } finally {
@@ -973,7 +1302,7 @@ async function handleSkipProofread() {
     detail.value.analysisStatus = res.analysisStatus
     detail.value.lastErrorMessage = null
     await fetchTranscript()
-    ElMessage.success('已跳过 AI 校对，可直接查看并校对原始逐字稿')
+    ElMessage.success('已跳过 AI 校对，可直接查看并精校原始逐字稿')
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '操作失败')
   } finally {
@@ -982,10 +1311,9 @@ async function handleSkipProofread() {
 }
 
 async function handleExportMarkdown() {
-  if (!detail.value) return
+  if (!detail.value || !displayInfo.value) return
   try {
-    const filename = `${detail.value.company}-${detail.value.roundName}-${sceneMeta.value.exportSuffix}.md`
-    await interviewApi.exportMarkdown(props.id, filename)
+    await interviewApi.exportMarkdown(props.id, displayInfo.value.exportFilename)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '导出失败')
   }
@@ -1061,43 +1389,91 @@ async function handleSaveQaNotes(
   try {
     await interviewApi.updateQa(props.id, qa.id, payload)
     await fetchQas()
-    ElMessage.success('笔记已保存')
+    ElMessage.success('复盘笔记已保存')
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存笔记失败')
   }
 }
 
-async function handleDeleteQa(qa: QaItem) {
+function openDeleteQaConfirm(qa: QaItem) {
+  pendingDeleteQa.value = qa
+  deleteQaModalVisible.value = true
+}
+
+async function executeDeleteQa() {
+  if (!pendingDeleteQa.value || deletingQa.value) return
+  deletingQa.value = true
   try {
-    await ElMessageBox.confirm(`确认删除问答「${qa.question}」吗？`, '删除问答', {
-      type: 'warning',
-      confirmButtonText: '确认删除',
-      cancelButtonText: '取消',
-    })
-    await interviewApi.deleteQa(props.id, qa.id)
+    await interviewApi.deleteQa(props.id, pendingDeleteQa.value.id)
+    deleteQaModalVisible.value = false
+    pendingDeleteQa.value = null
     await fetchQas()
-    ElMessage.success('已删除问答')
+    ElMessage.success('已删除该条问答')
   } catch (err) {
-    if (err !== 'cancel' && err !== 'close') {
-      ElMessage.error(err instanceof Error ? err.message : '删除失败')
-    }
+    ElMessage.error(err instanceof Error ? err.message : '删除失败')
+  } finally {
+    deletingQa.value = false
   }
 }
 
 async function handleSaveMeta() {
+  if (!detail.value) return
+  const rn = metaForm.roundName.trim()
+  if (!rn) {
+    ElMessage.warning('轮次 / 环节不能为空')
+    return
+  }
+
+  if (detail.value.interviewType === 'TECH_JOB') {
+    if (!metaForm.company.trim() || !metaForm.position.trim()) {
+      ElMessage.warning('公司名称与岗位名称不能为空')
+      return
+    }
+  } else if (!metaForm.university.trim()) {
+    ElMessage.warning('院校名称不能为空')
+    return
+  }
+
   savingMeta.value = true
   try {
-    const updated = await interviewApi.updateInterview(props.id, {
-      company: metaForm.company.trim(),
-      position: metaForm.position.trim(),
-      roundName: metaForm.roundName.trim(),
-      interviewTime: metaForm.interviewTime,
-      resultStatus: metaForm.resultStatus,
-      summaryNotes: metaForm.summaryNotes,
-    })
+    const payload =
+      detail.value.interviewType === 'TECH_JOB'
+        ? {
+            roundName: rn,
+            interviewTime: normalizeIsoTime(metaForm.interviewTime),
+            resultStatus: metaForm.resultStatus,
+            summaryNotes: metaForm.summaryNotes.trim(),
+            jobProfile: {
+              company: metaForm.company.trim(),
+              department: metaForm.department.trim(),
+              position: metaForm.position.trim(),
+              jobDirection: metaForm.jobDirection.trim(),
+              workLocation: metaForm.workLocation.trim(),
+              recruitmentType: metaForm.recruitmentType,
+            },
+          }
+        : {
+            roundName: rn,
+            interviewTime: normalizeIsoTime(metaForm.interviewTime),
+            resultStatus: metaForm.resultStatus,
+            summaryNotes: metaForm.summaryNotes.trim(),
+            gradProfile: {
+              university: metaForm.university.trim(),
+              school: metaForm.school.trim(),
+              major: metaForm.major.trim(),
+              researchDirection: metaForm.researchDirection.trim(),
+              degreeType: metaForm.degreeType,
+              admissionStage: metaForm.admissionStage,
+              interviewSubtype: metaForm.interviewSubtype,
+              mentorName: metaForm.mentorName.trim(),
+              labName: metaForm.labName.trim(),
+            },
+          }
+
+    const updated = await interviewApi.updateInterview(props.id, payload)
     detail.value = updated
     syncMetaForm(updated)
-    ElMessage.success('场次信息与总结已保存')
+    ElMessage.success('场次元数据与备注已保存')
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
   } finally {
@@ -1115,18 +1491,33 @@ async function handleUploadAudioInDetail(e: Event) {
     ElMessage.error(errMsg)
     return
   }
+
   uploadingAudio.value = true
   uploadingFileName.value = file.name
+  uploadDetailPhase.value = isDemoMode() ? 'uploading' : 'hashing'
   uploadPercent.value = 0
   uploadedBytes.value = 0
   uploadTotalBytes.value = file.size
   setUnloadGuard(true)
+
   try {
-    const res = await interviewApi.uploadAudio(props.id, file, (progress) => {
-      uploadPercent.value = progress.percent
-      uploadedBytes.value = progress.loaded
-      uploadTotalBytes.value = progress.total
-    })
+    let res
+    if (isDemoMode()) {
+      res = await interviewApi.uploadAudio(props.id, file, (progress) => {
+        uploadPercent.value = progress.percent
+        uploadedBytes.value = progress.loaded
+        uploadTotalBytes.value = progress.total
+      })
+    } else {
+      res = await uploadAudioMultipart(props.id, file, {
+        onProgress: (progress) => {
+          uploadDetailPhase.value = progress.stage
+          uploadPercent.value = progress.percent
+          uploadedBytes.value = progress.loadedBytes
+          uploadTotalBytes.value = progress.totalBytes
+        },
+      })
+    }
     detail.value.hasAudio = true
     detail.value.analysisStatus = res.analysisStatus
     ElMessage.success('录音已上传并开始异步转码与转写')
@@ -1143,26 +1534,25 @@ async function handleUploadAudioInDetail(e: Event) {
   }
 }
 
-async function handleDeleteInterview() {
-  if (!detail.value) return
+async function executeDeleteInterview() {
+  if (!detail.value || deletingInterview.value) return
+  deletingInterview.value = true
   try {
-    await ElMessageBox.confirm(
-      `确认彻底删除「${detail.value.company} · ${detail.value.roundName}」吗？逐字稿、问答笔记与私有 OSS 录音文件都将被永久清除。`,
-      '彻底删除面试档案',
-      {
-        type: 'warning',
-        confirmButtonText: '确认彻底删除',
-        cancelButtonText: '取消',
-        confirmButtonClass: 'el-button--danger',
-      }
-    )
     await interviewApi.deleteInterview(props.id)
+    deleteInterviewModalVisible.value = false
     ElMessage.success('已彻底删除该面试档案')
     goBack()
   } catch (err) {
-    if (err !== 'cancel' && err !== 'close') {
-      ElMessage.error(err instanceof Error ? err.message : '删除失败')
-    }
+    ElMessage.error(err instanceof Error ? err.message : '删除失败')
+  } finally {
+    deletingInterview.value = false
+  }
+}
+
+function syncTabFromRoute() {
+  const t = route.query.tab
+  if (t === 'meta' || t === 'ai-summary' || t === 'qas') {
+    activeTab.value = t
   }
 }
 
@@ -1175,25 +1565,20 @@ watch(
     }
     highlightRange.value = null
     activeQaId.value = null
+    syncTabFromRoute()
     fetchAll()
   }
 )
 
 onMounted(() => {
+  syncTabFromRoute()
   fetchAll()
+  window.addEventListener('resize', handleResize)
 })
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
   setUnloadGuard(false)
+  window.removeEventListener('resize', handleResize)
 })
 </script>
-
-<style scoped>
-.detail-tabs :deep(.el-tabs__header) {
-  margin-bottom: 0;
-}
-.detail-tabs :deep(.el-tabs__nav-wrap::after) {
-  display: none;
-}
-</style>

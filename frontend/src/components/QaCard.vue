@@ -1,129 +1,175 @@
 <template>
   <article
-    class="rounded-xl border bg-white p-4 shadow-sm transition"
-    :class="active ? 'border-indigo-400 ring-1 ring-indigo-200' : 'border-slate-200/80 hover:border-slate-300'"
+    class="recessed-well !bg-[#FAF9F6]/85 p-5 space-y-3 transition"
+    :class="active ? '!border-[#3849B8]/40 !bg-white shadow-sm' : 'hover:!border-[#CFCBC0]'"
   >
-    <!-- 顶部元信息与快捷操作 -->
-    <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-      <div class="flex flex-wrap items-center gap-2">
-        <span class="font-mono text-xs font-semibold text-slate-400">Q{{ qa.sortOrder }}</span>
-        <span
-          class="rounded-md border px-2 py-0.5 text-[11px] font-medium"
-          :class="CATEGORY_STYLE[qa.category]"
-        >
+    <!-- Top Meta & Actions -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="mono font-bold text-[#868B97]">
+          Q{{ String(qa.sortOrder).padStart(2, '0') }}
+        </span>
+        <span class="rounded-[6px] bg-white border border-[#E5E2DA] px-2 py-0.5 text-[11px] font-medium text-[#343844]">
           {{ qa.category }}
         </span>
 
-        <!-- 时间锚点按钮 -->
         <button
           v-if="qa.startMs !== null"
           type="button"
-          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 tabular-nums"
+          class="inline-flex items-center gap-1 rounded-[6px] bg-[#FDF2EF] border border-[#F3CCC2] px-2 py-0.5 mono text-[11px] font-medium text-[#C53F24] hover:bg-[#FCE6E0] transition cursor-pointer"
           title="点击跳转对应录音时间点并定位逐字稿"
           @click="$emit('jump', qa)"
         >
-          <el-icon :size="12"><VideoPlay /></el-icon>
-          <span>{{ formatMs(qa.startMs) }}</span>
-          <span v-if="qa.startSeqId !== null" class="text-indigo-400">
+          <span>▶ {{ formatMs(qa.startMs) }}</span>
+          <span v-if="qa.startSeqId !== null" class="opacity-70">
             (#{{ qa.startSeqId }}<template v-if="qa.endSeqId && qa.endSeqId !== qa.startSeqId">-{{ qa.endSeqId }}</template>)
           </span>
         </button>
 
         <span
-          v-if="qa.source === 'MANUAL'"
-          class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500"
+          v-else-if="qa.source === 'MANUAL'"
+          class="text-[11px] text-[#868B97]"
         >
-          手动添加
+          手动补充
         </span>
       </div>
 
-      <div class="flex items-center gap-1.5">
-        <!-- 标星 -->
+      <div class="flex items-center gap-2.5">
         <button
           type="button"
-          class="cursor-pointer rounded-md border-0 bg-transparent p-1 transition hover:bg-amber-50"
+          class="text-[11px] font-medium text-[#5E6370] hover:text-[#3849B8] cursor-pointer"
+          @click="toggleInlineEdit"
+        >
+          {{ inlineEditing ? '收起笔记' : '编辑笔记' }}
+        </button>
+        <button
+          type="button"
+          class="text-[11px] text-[#5E6370] hover:text-[#3849B8] cursor-pointer"
+          @click="$emit('edit', qa)"
+        >
+          编辑问答
+        </button>
+        <button
+          type="button"
+          class="text-[11px] text-[#9A9EA8] hover:text-[#BC3A3A] cursor-pointer"
+          @click="$emit('delete', qa)"
+        >
+          删除
+        </button>
+        <button
+          type="button"
+          class="cursor-pointer flex items-center"
           :title="qa.isStarred ? '取消标星' : '标星重点复盘'"
           @click="$emit('toggle-star', qa)"
         >
-          <el-icon :size="16" :class="qa.isStarred ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'">
-            <StarFilled v-if="qa.isStarred" />
-            <Star v-else />
-          </el-icon>
+          <svg
+            v-if="qa.isStarred"
+            class="w-3.5 h-3.5 text-[#D48A1E] fill-current"
+            viewBox="0 0 24 24"
+          >
+            <path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z" />
+          </svg>
+          <svg
+            v-else
+            class="w-3.5 h-3.5 text-[#CEC9BE] hover:text-[#D48A1E]"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            viewBox="0 0 24 24"
+          >
+            <path stroke-linejoin="round" d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z" />
+          </svg>
         </button>
-
-        <!-- 掌握状态 -->
-        <el-select
-          :model-value="qa.masteryStatus"
-          size="small"
-          class="!w-24"
-          @change="(val: MasteryStatus) => $emit('change-mastery', qa, val)"
+        <button
+          type="button"
+          title="点击切换掌握状态"
+          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition"
+          :style="{
+            background: masteryMeta.bg,
+            color: masteryMeta.fg,
+            borderColor: masteryMeta.bd,
+          }"
+          @click="$emit('change-mastery', qa, masteryMeta.next)"
         >
-          <el-option label="待复盘" value="TODO" />
-          <el-option label="已整理" value="ORGANIZED" />
-          <el-option label="已掌握" value="MASTERED" />
-        </el-select>
-
-        <el-button size="small" link type="primary" @click="$emit('edit', qa)">编辑</el-button>
-        <el-button size="small" link type="danger" @click="$emit('delete', qa)">删除</el-button>
+          <span class="w-1.5 h-1.5 rounded-full" :style="{ background: masteryMeta.dot }"></span>
+          {{ masteryMeta.label }}
+        </button>
       </div>
     </div>
 
-    <!-- 问题标题 -->
-    <h3 class="m-0 mb-2 text-[15px] font-semibold leading-snug text-slate-900">
+    <!-- Question -->
+    <h3 class="m-0 text-[15.5px] font-bold tracking-[-0.015em] text-[#191C24] leading-snug">
       {{ qa.question }}
     </h3>
 
-    <!-- 原始回答要点 -->
-    <div v-if="qa.answerSummary" class="mb-2.5 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-700">
-      <span class="font-medium text-slate-500">原始回答：</span>
+    <!-- Answer Summary -->
+    <div
+      v-if="qa.answerSummary"
+      class="rounded-[10px] bg-white border border-[#EAE7DF] px-3.5 py-2.5 text-xs leading-relaxed text-[#4F5461]"
+    >
+      <span class="font-semibold text-[#868B97] mr-1.5">当时回答</span>
       <span class="whitespace-pre-wrap">{{ qa.answerSummary }}</span>
     </div>
 
-    <!-- 个人复盘笔记与补充参考/代码（快捷展开与内联编辑） -->
-    <div class="space-y-2 border-t border-slate-100 pt-2.5">
-      <div v-if="!inlineEditing" class="space-y-1.5">
-        <div v-if="qa.userNotes" class="text-xs leading-relaxed text-slate-700">
-          <span class="font-semibold text-indigo-700">复盘笔记：</span>
-          <span class="whitespace-pre-wrap">{{ qa.userNotes }}</span>
-        </div>
-        <div v-if="qa.userReference" class="rounded-lg border border-slate-200 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 overflow-x-auto">
-          <pre class="m-0 whitespace-pre-wrap">{{ qa.userReference }}</pre>
-        </div>
-        <div>
-          <el-button size="small" link type="primary" @click="startInlineEdit">
-            {{ qa.userNotes || qa.userReference ? '修改笔记 / 补充参考' : '+ 添加复盘笔记或参考资料' }}
-          </el-button>
-        </div>
-      </div>
-
-      <div v-else class="space-y-2">
-        <el-input
+    <!-- Inline Notes Editor -->
+    <div v-if="inlineEditing" class="space-y-2.5 pt-2 border-t border-dashed border-[#DFDBD1]">
+      <div>
+        <label class="block text-[11px] font-semibold text-[#3849B8] mb-1">复盘笔记</label>
+        <textarea
           v-model="draftNotes"
-          type="textarea"
-          :autosize="{ minRows: 2, maxRows: 5 }"
-          placeholder="记录自己的复盘结论、卡壳点或改进方向..."
+          rows="2"
+          class="bench-input !text-xs"
+          placeholder="记录回答不足、追问反思或下次改进方向..."
         />
-        <el-input
+      </div>
+      <div>
+        <label class="block text-[11px] text-[#5E6370] mb-1">补充参考思路 / 代码 / 论文要点</label>
+        <textarea
           v-model="draftReference"
-          type="textarea"
-          :autosize="{ minRows: 2, maxRows: 6 }"
-          placeholder="可选：补充题干、代码片段或参考思路..."
-          class="font-mono"
+          rows="2"
+          class="bench-input !text-xs mono"
+          placeholder="选填"
         />
-        <div class="flex justify-end gap-2">
-          <el-button size="small" @click="inlineEditing = false">取消</el-button>
-          <el-button size="small" type="primary" @click="saveInlineNotes">保存笔记</el-button>
-        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button
+          type="button"
+          class="btn-tactile-ghost px-3 py-1 text-[11px] cursor-pointer"
+          @click="inlineEditing = false"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="btn-tactile-accent px-3 py-1 text-[11px] font-semibold cursor-pointer"
+          @click="saveInlineNotes"
+        >
+          保存笔记
+        </button>
       </div>
     </div>
+
+    <!-- Read-only Notes & Reference -->
+    <template v-else>
+      <div v-if="qa.userNotes" class="text-[13px] leading-relaxed text-[#191C24]">
+        <span class="text-xs font-semibold text-[#3849B8] mr-1.5">复盘笔记</span>
+        <span class="whitespace-pre-wrap">{{ qa.userNotes }}</span>
+      </div>
+
+      <div
+        v-if="qa.userReference"
+        class="rounded-[10px] bg-[#F1EFE9] border border-[#E3DFD6] px-3.5 py-2 text-xs text-[#343844] mono overflow-x-auto"
+      >
+        <pre class="m-0 whitespace-pre-wrap">{{ qa.userReference }}</pre>
+      </div>
+    </template>
   </article>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
-import { Star, StarFilled, VideoPlay } from '@element-plus/icons-vue'
+import { computed, ref } from 'vue'
 import type { MasteryStatus, QaItem } from '@/types/interview'
-import { CATEGORY_STYLE, formatMs } from '@/utils/format'
+import { formatMs, MASTERY_STATUS_META } from '@/utils/format'
 
 const props = defineProps<{
   qa: QaItem
@@ -139,11 +185,17 @@ const emit = defineEmits<{
   (e: 'delete', qa: QaItem): void
 }>()
 
+const masteryMeta = computed(() => MASTERY_STATUS_META[props.qa.masteryStatus])
+
 const inlineEditing = ref(false)
 const draftNotes = ref('')
 const draftReference = ref('')
 
-function startInlineEdit() {
+function toggleInlineEdit() {
+  if (inlineEditing.value) {
+    inlineEditing.value = false
+    return
+  }
   draftNotes.value = props.qa.userNotes || ''
   draftReference.value = props.qa.userReference || ''
   inlineEditing.value = true

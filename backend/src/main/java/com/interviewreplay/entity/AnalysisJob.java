@@ -33,6 +33,7 @@ public class AnalysisJob {
     private Integer executionVersion;
     private LocalDateTime leaseExpireAt;
     private Integer recoveryCount;
+    private Integer dispatchGeneration;
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
     private LocalDateTime createdAt;

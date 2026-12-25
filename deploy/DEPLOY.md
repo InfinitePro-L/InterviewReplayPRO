@@ -140,6 +140,8 @@ docker compose up -d
 
 > **存量升级触发 Flyway `V2`（多场景领域模型升级）前必读**：从 `V1` 基线升级到包含 `V2__multi_scene_domain_model.sql` 的版本时，后端启动将自动创建 `job_interview_ext` / `grad_interview_ext` 扩展表并对存量面试记录执行幂等无损回填（历史求职记录招聘类型置为 `UNKNOWN`，历史推免记录阶段/形式置为 `UNKNOWN` 供后续在详情页补全）。**请务必先按第五节执行 `mysqldump` 全量备份**，确认备份文件完整非空后再拉取镜像并重启服务。
 
+> **存量升级触发 Flyway `V3`（任务投递代次列迁移）前必读**：包含 `V3__add_job_dispatch_generation.sql` 的版本会在 `analysis_job` 表新增 `dispatch_generation` 列（默认值 `1`），用于隔离 MQ 延迟回调与死信队列旧代次消息。**升级前请务必先按第五节执行 `mysqldump` 全量备份**。该脚本已内置 MySQL 8 幂等列存在性检查：若升级途中异常中断导致列已创建但 Flyway 迁移历史未完成落盘，可优先导入备份回滚，或在确认数据库健康后清理 `flyway_schema_history` 中失败的 `V3` 记录并重新启动后端以安全续跑。
+
 标准升级步骤：
 
 ```bash

@@ -13,4 +13,9 @@ public class AnalysisJobMessage {
     private Long interviewId;
     private JobType jobType;
     private boolean resumeAsrPolling;
+    private Integer dispatchGeneration;
+
+    public AnalysisJobMessage(Long jobId, Long interviewId, JobType jobType, boolean resumeAsrPolling) {
+        this(jobId, interviewId, jobType, resumeAsrPolling, null);
+    }
 }

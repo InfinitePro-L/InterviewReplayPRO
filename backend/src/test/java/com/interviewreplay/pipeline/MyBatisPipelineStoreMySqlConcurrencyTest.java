@@ -900,9 +900,9 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
             interviewIds.add(iid2);
             CountDownLatch createLocked = new CountDownLatch(1);
             CountDownLatch releaseCreate = new CountDownLatch(1);
-            CountDownLatch deleteEnteredUpdate2 = new CountDownLatch(1);
+            CountDownLatch deleteEnteredLockRead2 = new CountDownLatch(1);
             InterviewCleanupService signaledCleanup2 = new InterviewCleanupService(
-                    wrapRecordMapperBeforeUpdate(interviewRecordMapper, deleteEnteredUpdate2),
+                    wrapRecordMapperBeforeLockRead(interviewRecordMapper, deleteEnteredLockRead2),
                     analysisJobMapper,
                     transcriptSegmentMapper,
                     interviewQaMapper,
@@ -925,7 +925,7 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
                 cleanupService.cleanupDeletedInterview(deleted);
             });
 
-            assertThat(deleteEnteredUpdate2.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(deleteEnteredLockRead2.await(5, TimeUnit.SECONDS)).isTrue();
             Thread.sleep(150);
             releaseCreate.countDown();
             createFuture2.get(10, TimeUnit.SECONDS);

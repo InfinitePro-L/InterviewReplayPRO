@@ -15,6 +15,13 @@ public interface AudioUploadSessionMapper extends BaseMapper<AudioUploadSession>
     @Select("""
             SELECT * FROM audio_upload_session
             WHERE interview_id = #{interviewId}
+            ORDER BY id ASC
+            """)
+    List<AudioUploadSession> findAllByInterviewId(@Param("interviewId") Long interviewId);
+
+    @Select("""
+            SELECT * FROM audio_upload_session
+            WHERE interview_id = #{interviewId}
               AND status IN ('UPLOADING', 'COMPLETING')
             LIMIT 1
             """)

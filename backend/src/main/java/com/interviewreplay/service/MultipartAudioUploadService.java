@@ -999,10 +999,15 @@ public class MultipartAudioUploadService {
         return session.getExpiresAt() != null && !session.getExpiresAt().isAfter(now);
     }
 
+    public boolean isCompletingSessionTimedOut(AudioUploadSession session, LocalDateTime now) {
+        if (session == null || session.getStatus() != UploadSessionStatus.COMPLETING) {
+            return false;
+        }
+        return isCompletingTimedOut(session, now != null ? now : LocalDateTime.now());
+    }
+
     private boolean isCompletingTimedOut(AudioUploadSession session, LocalDateTime now) {
-        Duration timeout = ossProperties.getCompletingTimeout() != null
-                ? ossProperties.getCompletingTimeout()
-                : Duration.ofMinutes(2);
+        Duration timeout = resolveCompletingTimeout();
         LocalDateTime reference = session.getUpdatedAt() != null ? session.getUpdatedAt() : session.getCreatedAt();
         return reference != null && !reference.plus(timeout).isAfter(now);
     }

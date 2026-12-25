@@ -7,11 +7,17 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Marks HTTP controller endpoints that submit billable analysis jobs and should be
- * protected by the per-user ingress token-bucket rate limiter.
+ * Marks HTTP controller endpoints protected by the single-user ingress token-bucket rate limiter.
  */
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
 public @interface IngressRateLimit {
+
+    Bucket bucket() default Bucket.DEFAULT;
+
+    enum Bucket {
+        DEFAULT,
+        UPLOAD_SIGN
+    }
 }

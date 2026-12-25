@@ -108,6 +108,8 @@ analysis:
     ingress:
       capacity: ${ANALYSIS_RL_INGRESS_CAPACITY:10}
       refill-tokens-per-second: ${ANALYSIS_RL_INGRESS_REFILL_PER_SEC:2.0}
+      upload-capacity: ${ANALYSIS_RL_INGRESS_UPLOAD_CAPACITY:30}
+      upload-refill-tokens-per-second: ${ANALYSIS_RL_INGRESS_UPLOAD_REFILL_PER_SEC:5.0}
     egress:
       asr-capacity: ${ANALYSIS_RL_EGRESS_ASR_CAPACITY:4}
       asr-refill-tokens-per-second: ${ANALYSIS_RL_EGRESS_ASR_REFILL_PER_SEC:1.0}

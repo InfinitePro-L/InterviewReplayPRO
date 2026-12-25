@@ -10,13 +10,13 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
- * Spring MVC interceptor enforcing per-user ingress rate limiting on endpoints
+ * Spring MVC interceptor enforcing single-user ingress rate limiting on endpoints
  * annotated with {@link IngressRateLimit}.
  */
 @Component
 public class IngressRateLimitInterceptor implements HandlerInterceptor {
 
-    private static final String DEFAULT_USER_ID = "1";
+    private static final String SINGLE_USER_ID = "1";
 
     private final TokenBucketRateLimiter rateLimiter;
     private final AnalysisRateLimitProperties properties;
@@ -33,24 +33,27 @@ public class IngressRateLimitInterceptor implements HandlerInterceptor {
         if (!properties.isEnabled() || !(handler instanceof HandlerMethod handlerMethod)) {
             return true;
         }
-        if (!handlerMethod.hasMethodAnnotation(IngressRateLimit.class)) {
+        IngressRateLimit annotation = handlerMethod.getMethodAnnotation(IngressRateLimit.class);
+        if (annotation == null) {
             return true;
         }
-        String userId = resolveUserId(request);
-        String key = properties.getKeyPrefix() + ":ingress:user:" + userId;
         AnalysisRateLimitProperties.Ingress ingress = properties.getIngress();
-        boolean allowed = rateLimiter.tryAcquire(key, ingress.getCapacity(), ingress.getRefillTokensPerSecond());
+        String key;
+        double capacity;
+        double refillRate;
+        if (annotation.bucket() == IngressRateLimit.Bucket.UPLOAD_SIGN) {
+            key = properties.getKeyPrefix() + ":ingress:upload:user:" + SINGLE_USER_ID;
+            capacity = ingress.getUploadCapacity();
+            refillRate = ingress.getUploadRefillTokensPerSecond();
+        } else {
+            key = properties.getKeyPrefix() + ":ingress:user:" + SINGLE_USER_ID;
+            capacity = ingress.getCapacity();
+            refillRate = ingress.getRefillTokensPerSecond();
+        }
+        boolean allowed = rateLimiter.tryAcquire(key, capacity, refillRate);
         if (!allowed) {
             throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
         }
         return true;
-    }
-
-    private static String resolveUserId(HttpServletRequest request) {
-        String header = request.getHeader("X-User-Id");
-        if (header != null && header.matches("\\d{1,19}")) {
-            return header;
-        }
-        return DEFAULT_USER_ID;
     }
 }

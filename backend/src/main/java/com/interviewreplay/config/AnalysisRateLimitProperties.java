@@ -18,6 +18,8 @@ public class AnalysisRateLimitProperties {
     public static class Ingress {
         private double capacity = 10.0;
         private double refillTokensPerSecond = 2.0;
+        private double uploadCapacity = 30.0;
+        private double uploadRefillTokensPerSecond = 5.0;
     }
 
     @Getter

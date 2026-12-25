@@ -45,6 +45,7 @@ public class AudioController {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Result.ok(accepted));
     }
 
+    @IngressRateLimit(bucket = IngressRateLimit.Bucket.UPLOAD_SIGN)
     @PostMapping("/audio/multipart/init")
     public Result<MultipartInitResponse> initMultipartUpload(
             @PathVariable Long id,
@@ -52,6 +53,7 @@ public class AudioController {
         return Result.ok(multipartAudioUploadService.init(id, request));
     }
 
+    @IngressRateLimit(bucket = IngressRateLimit.Bucket.UPLOAD_SIGN)
     @PostMapping("/audio/multipart/{uploadId}/sign-parts")
     public Result<SignPartsResponse> signMultipartParts(
             @PathVariable Long id,

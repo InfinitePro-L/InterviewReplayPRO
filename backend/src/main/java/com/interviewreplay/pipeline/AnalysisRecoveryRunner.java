@@ -178,7 +178,7 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
                                 interviewId);
                         continue;
                     }
-                    dispatcher.dispatchTranscribeAndProofread(interviewId);
+                    dispatcher.dispatchTranscribeAndProofreadIfPending(interviewId);
                     dispatched++;
                     log.info("Recovered stuck PENDING interview {} with bound audio key by dispatching StageOne",
                             interviewId);

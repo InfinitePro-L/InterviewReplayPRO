@@ -67,6 +67,11 @@ interview-replay:
 analysis:
   dispatcher:
     mode: ${ANALYSIS_DISPATCHER_MODE:thread-pool}
+  scheduling:
+    enabled: ${ANALYSIS_SCHEDULING_ENABLED:true}
+  maintenance:
+    initial-delay-ms: ${ANALYSIS_MAINTENANCE_INITIAL_DELAY_MS:60000}
+    interval-ms: ${ANALYSIS_MAINTENANCE_INTERVAL_MS:300000}
   mq:
     stage1-topic: ${ANALYSIS_MQ_STAGE1_TOPIC:interview-analysis-stage1-topic}
     stage1-consumer-group: ${ANALYSIS_MQ_STAGE1_CONSUMER_GROUP:interview-stage1-consumer-group}

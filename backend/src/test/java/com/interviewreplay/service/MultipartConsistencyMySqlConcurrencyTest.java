@@ -538,7 +538,7 @@ class MultipartConsistencyMySqlConcurrencyTest {
 
         List<Long> dispatchedIds = new CopyOnWriteArrayList<>();
         AnalysisDispatcher dispatcher = mock(AnalysisDispatcher.class);
-        when(dispatcher.dispatchTranscribeAndProofread(anyLong())).thenAnswer(inv -> {
+        when(dispatcher.dispatchTranscribeAndProofreadIfPending(anyLong())).thenAnswer(inv -> {
             dispatchedIds.add(inv.getArgument(0));
             return 8001L;
         });
@@ -608,7 +608,7 @@ class MultipartConsistencyMySqlConcurrencyTest {
 
             List<Long> dispatchedIds = new CopyOnWriteArrayList<>();
             AnalysisDispatcher dispatcher = mock(AnalysisDispatcher.class);
-            when(dispatcher.dispatchTranscribeAndProofread(anyLong())).thenAnswer(inv -> {
+            when(dispatcher.dispatchTranscribeAndProofreadIfPending(anyLong())).thenAnswer(inv -> {
                 dispatchedIds.add(inv.getArgument(0));
                 return 9101L;
             });

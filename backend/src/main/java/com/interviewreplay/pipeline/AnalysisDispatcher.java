@@ -8,6 +8,14 @@ import com.interviewreplay.entity.AnalysisJob;
 public interface AnalysisDispatcher {
     Long dispatchTranscribeAndProofread(Long interviewId);
 
+    /**
+     * Strictly dispatches Stage 1 only when the interview is still in {@link AnalysisStatus#PENDING},
+     * preventing automatic recovery from retrying a TRANSCRIBE_FAILED interview.
+     */
+    default Long dispatchTranscribeAndProofreadIfPending(Long interviewId) {
+        return dispatchTranscribeAndProofread(interviewId);
+    }
+
     Long dispatchProofreadOnly(Long interviewId);
 
     Long dispatchExtractQa(Long interviewId, boolean confirmedOverwrite);

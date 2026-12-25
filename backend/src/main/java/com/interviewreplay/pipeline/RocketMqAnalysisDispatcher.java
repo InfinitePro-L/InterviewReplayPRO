@@ -79,6 +79,19 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
     }
 
     @Override
+    public Long dispatchTranscribeAndProofreadIfPending(Long interviewId) {
+        return dispatchInternal(
+                interviewId,
+                EnumSet.of(AnalysisStatus.PENDING),
+                AnalysisStatus.TRANSCODING,
+                JobType.TRANSCRIBE_AND_PROOFREAD,
+                JobStage.TRANSCODING,
+                true,
+                false,
+                true);
+    }
+
+    @Override
     public Long dispatchProofreadOnly(Long interviewId) {
         return dispatchInternal(
                 interviewId,

@@ -78,6 +78,8 @@ import org.springframework.web.client.ResourceAccessException;
 @EnabledIf("isLocalInfraReachable")
 @TestPropertySource(properties = {
         "spring.sql.init.mode=never",
+        "analysis.scheduling.enabled=true",
+        "analysis.maintenance.initial-delay-ms=600000",
         "analysis.dispatcher.mode=rocketmq",
         "analysis.dedup.enabled=false",
         "analysis.rate-limit.enabled=false",

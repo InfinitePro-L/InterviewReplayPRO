@@ -1006,6 +1006,38 @@ public class MultipartAudioUploadService {
         return isCompletingTimedOut(session, now != null ? now : LocalDateTime.now());
     }
 
+    /**
+     * Scans expired UPLOADING sessions in batches using idx_expires_status (status, expires_at),
+     * claims ownership via CAS (status='UPLOADING' AND expires_at <= CURRENT_TIMESTAMP -> EXPIRED),
+     * then aborts the OSS multipart upload and cleans any late-merged unbound object.
+     */
+    public int cleanupExpiredUploadingSessions() {
+        return cleanupExpiredUploadingSessions(100);
+    }
+
+    public int cleanupExpiredUploadingSessions(int batchLimit) {
+        int effectiveLimit = Math.max(1, batchLimit);
+        List<AudioUploadSession> expiredSessions = sessionMapper.findExpiredUploadingSessions(effectiveLimit);
+        if (expiredSessions == null || expiredSessions.isEmpty()) {
+            return 0;
+        }
+        int cleaned = 0;
+        for (AudioUploadSession session : expiredSessions) {
+            if (session == null || session.getUploadId() == null) {
+                continue;
+            }
+            int cas = sessionMapper.expireUploadingSessionIfExpired(session.getUploadId());
+            if (cas == 1) {
+                safeAbortMultipartUpload(session.getObjectKey(), session.getUploadId());
+                cleanupUnboundLateObjectIfExists(session.getInterviewId(), session.getObjectKey());
+                cleaned++;
+                log.info("Expired and aborted stale UPLOADING session uploadId={} for interviewId={}",
+                        session.getUploadId(), session.getInterviewId());
+            }
+        }
+        return cleaned;
+    }
+
     private boolean isCompletingTimedOut(AudioUploadSession session, LocalDateTime now) {
         Duration timeout = resolveCompletingTimeout();
         LocalDateTime reference = session.getUpdatedAt() != null ? session.getUpdatedAt() : session.getCreatedAt();

@@ -139,9 +139,9 @@ class AnalysisRecoveryRunnerTest {
         when(recordMapperProvider.getIfAvailable()).thenReturn(recordMapper);
 
         AnalysisDispatcher poolDispatcher = mock(AnalysisDispatcher.class);
-        when(poolDispatcher.dispatchTranscribeAndProofread(concurrentlyDispatched.getId()))
+        when(poolDispatcher.dispatchTranscribeAndProofreadIfPending(concurrentlyDispatched.getId()))
                 .thenThrow(new BusinessException(ErrorCode.INVALID_STATE, "already dispatched"));
-        when(poolDispatcher.dispatchTranscribeAndProofread(stuckPending.getId())).thenReturn(999L);
+        when(poolDispatcher.dispatchTranscribeAndProofreadIfPending(stuckPending.getId())).thenReturn(999L);
 
         AnalysisRecoveryRunner runner = new AnalysisRecoveryRunner(
                 store,
@@ -156,8 +156,8 @@ class AnalysisRecoveryRunnerTest {
 
         runner.run(new DefaultApplicationArguments());
 
-        verify(poolDispatcher, times(1)).dispatchTranscribeAndProofread(concurrentlyDispatched.getId());
-        verify(poolDispatcher, times(1)).dispatchTranscribeAndProofread(stuckPending.getId());
+        verify(poolDispatcher, times(1)).dispatchTranscribeAndProofreadIfPending(concurrentlyDispatched.getId());
+        verify(poolDispatcher, times(1)).dispatchTranscribeAndProofreadIfPending(stuckPending.getId());
     }
 
     @Test
@@ -176,9 +176,9 @@ class AnalysisRecoveryRunnerTest {
         when(recordMapperProvider.getIfAvailable()).thenReturn(recordMapper);
 
         AnalysisDispatcher poolDispatcher = mock(AnalysisDispatcher.class);
-        when(poolDispatcher.dispatchTranscribeAndProofread(failing.getId()))
+        when(poolDispatcher.dispatchTranscribeAndProofreadIfPending(failing.getId()))
                 .thenThrow(new RuntimeException("transient db error"));
-        when(poolDispatcher.dispatchTranscribeAndProofread(healthy.getId())).thenReturn(1001L);
+        when(poolDispatcher.dispatchTranscribeAndProofreadIfPending(healthy.getId())).thenReturn(1001L);
 
         AnalysisRecoveryRunner runner = new AnalysisRecoveryRunner(
                 store,
@@ -236,10 +236,10 @@ class AnalysisRecoveryRunnerTest {
 
         AnalysisDispatcher poolDispatcher = mock(AnalysisDispatcher.class);
         for (long id = 1; id <= 100; id++) {
-            when(poolDispatcher.dispatchTranscribeAndProofread(id))
+            when(poolDispatcher.dispatchTranscribeAndProofreadIfPending(id))
                     .thenThrow(new RuntimeException("persistent error on id " + id));
         }
-        when(poolDispatcher.dispatchTranscribeAndProofread(101L)).thenReturn(9101L);
+        when(poolDispatcher.dispatchTranscribeAndProofreadIfPending(101L)).thenReturn(9101L);
 
         AnalysisRecoveryRunner runner = new AnalysisRecoveryRunner(
                 store,
@@ -255,7 +255,7 @@ class AnalysisRecoveryRunnerTest {
         int dispatched = runner.recoverPendingInterviewsWithAudio();
 
         assertThat(dispatched).isEqualTo(1);
-        verify(poolDispatcher, times(1)).dispatchTranscribeAndProofread(101L);
+        verify(poolDispatcher, times(1)).dispatchTranscribeAndProofreadIfPending(101L);
         ArgumentCaptor<LambdaQueryWrapper<InterviewRecord>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
         verify(recordMapper, times(2)).selectList(captor.capture());
         LambdaQueryWrapper<InterviewRecord> secondBatchQuery = captor.getAllValues().get(1);

@@ -66,6 +66,24 @@ public interface AudioUploadSessionMapper extends BaseMapper<AudioUploadSession>
             """)
     List<AudioUploadSession> findStuckCompletingSessions(@Param("cutoff") LocalDateTime cutoff);
 
+    @Select("""
+            SELECT * FROM audio_upload_session
+            WHERE status = 'UPLOADING'
+              AND expires_at <= CURRENT_TIMESTAMP
+            ORDER BY expires_at ASC, id ASC
+            LIMIT #{limit}
+            """)
+    List<AudioUploadSession> findExpiredUploadingSessions(@Param("limit") int limit);
+
+    @Update("""
+            UPDATE audio_upload_session
+            SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
+            WHERE upload_id = #{uploadId}
+              AND status = 'UPLOADING'
+              AND expires_at <= CURRENT_TIMESTAMP
+            """)
+    int expireUploadingSessionIfExpired(@Param("uploadId") String uploadId);
+
     @Update("""
             UPDATE audio_upload_session
             SET status = 'COMPLETING', updated_at = CURRENT_TIMESTAMP

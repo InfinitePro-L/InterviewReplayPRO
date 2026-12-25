@@ -17,11 +17,13 @@ export interface MultipartUploadProgress {
 export interface MultipartUploadOptions {
   concurrency?: number
   maxPartRetries?: number
+  partTimeoutMs?: number
   onProgress?: (progress: MultipartUploadProgress) => void
 }
 
 const DEFAULT_CONCURRENCY = 3
 const DEFAULT_MAX_RETRIES = 3
+export const DEFAULT_PART_TIMEOUT_MS = 120_000
 const SIGN_BATCH_SIZE = 100
 
 class PartUploadHttpError extends Error {
@@ -87,11 +89,13 @@ function sleep(ms: number): Promise<void> {
 function putPartToOss(
   url: string,
   blob: Blob,
+  timeoutMs: number,
   onPartProgress: (loaded: number) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', url, true)
+    xhr.timeout = Math.max(1, timeoutMs)
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {
@@ -145,6 +149,7 @@ export async function uploadAudioMultipart(
 ): Promise<JobDispatchResponse> {
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY
   const maxRetries = options.maxPartRetries ?? DEFAULT_MAX_RETRIES
+  const partTimeoutMs = options.partTimeoutMs ?? DEFAULT_PART_TIMEOUT_MS
   const onProgress = options.onProgress
 
   // 1. Compute whole-file MD5 in Web Worker
@@ -252,7 +257,7 @@ export async function uploadAudioMultipart(
 
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
         try {
-          await putPartToOss(currentUrl, blob, (loaded) => {
+          await putPartToOss(currentUrl, blob, partTimeoutMs, (loaded) => {
             inFlightBytes.set(partNumber, loaded)
             emitUploadProgress()
           })

@@ -101,6 +101,11 @@ describe('AudioPlayerBar retry budget and stale response guard', () => {
     expect(apiMocks.getAudioUrl).toHaveBeenCalledTimes(3)
     expect(messageMocks.error).toHaveBeenCalledWith('音频加载失败，请稍后重试')
 
+    // After budget exhaustion, cached URL is invalidated so a manual Play click fetches a fresh URL
+    await wrapper.find('button[title="播放 (Space)"]').trigger('click')
+    await flushPromises()
+    expect(apiMocks.getAudioUrl).toHaveBeenCalledTimes(4)
+
     wrapper.unmount()
   })
 

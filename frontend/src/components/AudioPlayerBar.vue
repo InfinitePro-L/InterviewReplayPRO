@@ -296,6 +296,8 @@ async function handleAudioError() {
   if (consecutiveErrorCount >= 2) {
     isPlaying.value = false
     pendingAutoPlay = false
+    audioUrl.value = null
+    expiresAtMs.value = 0
     ElMessage.error('音频加载失败，请稍后重试')
     return
   }

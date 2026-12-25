@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
     "build:demo": "vue-tsc -b && VITE_USE_MOCK=true VITE_BASE_URL=./ vite build",
+    "test": "vitest run",
     "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
   "dependencies": {
@@ -20,11 +21,14 @@
     "@types/node": "^26.6.11",
     "@types/spark-md5": "^3.0.5",
     "@vitejs/plugin-vue": "^5.2.1",
+    "@vue/test-utils": "^2.6.0",
     "autoprefixer": "^10.4.20",
+    "happy-dom": "^21.0.4",
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.7.2",
     "vite": "^6.2.0",
+    "vitest": "^3.2.7",
     "vue-tsc": "^2.2.8"
   }
 }

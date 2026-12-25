@@ -30,17 +30,20 @@ Turn hour-long interview recordings into personal archives that are **accurately
 
 > Screenshots below show the Simplified Chinese UI.
 
-**Interview Review Detail · Q&A Review (3-Way Audio–Transcript–Q&A Sync)**
+**Interview Review Detail · Q&A Review (Dual-Pane Audio–Transcript Sync & Floating Audio Deck)**
 
-![Interview Review Detail (Q&A)](assets/preview-detail.png)
+![Interview Review Detail (Q&A)](assets/preview-detail.jpg)
 
-**Interview Review Detail · Smart Summary (Overview, Dynamic Chapters, Core Topics & Follow-ups)**
+| Smart Summary (Overview, Core Topics & Timeline) | Archive List (3-Scene Badges, 2-Level Filters & Pagination) |
+| :---: | :---: |
+| ![Interview Review Detail (Smart Summary)](assets/preview-summary.jpg) | ![Interview Archive List](assets/preview-list.jpg) |
 
-![Interview Review Detail (Smart Summary)](assets/preview-summary.png)
+<details>
+<summary>Expand: 3-Scene Quick Create Modal & Multipart Direct Upload</summary>
 
-**Interview Archive List**
+![3-Scene Quick Create Modal](assets/preview-create.jpg)
 
-![Interview Archive List](assets/preview-list.png)
+</details>
 
 > You can also preview the frontend locally at `http://127.0.0.1:5173/?demo` without starting the backend or middleware.
 
@@ -56,7 +59,7 @@ Long interview audio processing combines four classic engineering challenges: **
 
 > **Structured Organization Over Subjective AI Scoring** — AI produces high-leverage drafts while keeping final editorial control and review assets in the user's hands.
 
-- **Multi-Scene Adaptation** — Supports both Technical Job Interviews (`TECH_JOB`) and Graduate Admissions Interviews (`GRAD_RECOMMENDATION`), with multi-speaker ASR, speaker diarization, custom speaker role mapping, and scene-aware Q&A extraction & smart summaries.
+- **Multi-Scene Adaptation** — Supports structured modeling for Technical Job (`TECH_JOB`), Graduate College (`COLLEGE_UNIFIED`), and Graduate Mentor (`MENTOR_PRIVATE`) interviews, with two-level filtering, pagination, in-place batch management, multi-speaker ASR, custom role mapping, and scene-aware Q&A extraction & smart summaries.
 - **Two-Stage Semi-Automated Pipeline** — Uploading audio automatically triggers `Transcoding → ASR → AI Proofreading` and pauses at `READY_FOR_EXTRACT`. You refine the transcript first, then trigger Q&A extraction or smart summary generation independently so upstream ASR errors do not cascade into downstream outputs.
 - **Complementary Smart Summary & Structured Q&A** — Smart Summary delivers a macro view (overall summary, dynamically segmented timeline chapters, cross-interview core topics, and follow-up items with transcript-anchored review cues), complementing per-question Q&A cards while staying decoupled from personal handwritten notes.
 - **Human Asset Protection & Atomic Replacement** — AI proofreading never overwrites manually edited transcript segments (`MANUAL`). Re-running Q&A extraction or summary generation keeps existing results and notes readable, validates the new output, and swaps atomically—preserving existing work on failure and guarding manual edits with confirmation prompts and optimistic locking.
@@ -256,7 +259,7 @@ mvn test             # Run unit & core regression tests (all external services m
 mvn spring-boot:run
 ```
 
-On startup, Flyway automatically runs `db/migration/V1__init_schema.sql` to initialize and migrate the database. Verify the API in another terminal:
+On startup, Flyway automatically runs versioned migrations under `db/migration/` (`V1` baseline and `V2` multi-scene extension tables) to initialize and migrate the database. Verify the API in another terminal:
 
 ```bash
 curl http://127.0.0.1:8080/api/v1/interviews
@@ -308,7 +311,7 @@ InterviewReplay/
 ├── frontend/                    # Vue 3 + Vite + TypeScript frontend workbench
 │   └── src/
 │       ├── views/               # Archive list view & interview review detail view
-│       ├── components/          # Audio player, transcript editor, Q&A cards, smart summary pane, upload dialog
+│       ├── components/          # Floating audio deck, transcript editor, Q&A cards, smart summary, upload & confirm modals
 │       ├── api/ & types/        # API client, standalone Demo data layer & TypeScript types
 │       └── utils/ & workers/    # Multipart direct uploader, resume logic & Web Worker MD5
 ├── deploy/                      # Standalone one-click deployment bundle (6-container Compose, templates & guide)

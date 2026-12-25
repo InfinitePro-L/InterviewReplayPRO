@@ -134,7 +134,8 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
         transactionManager = new DataSourceTransactionManager(dataSource);
         transactionTemplate = new TransactionTemplate(transactionManager);
         store = new MyBatisPipelineStore(
-                interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper);
+                interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper,
+                null, null, transactionManager);
     }
 
     @AfterAll
@@ -198,6 +199,123 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
             assertThat(store.claimQueuedJob(jobId, JobStage.TRANSCODING, LocalDateTime.now())).isFalse();
         } finally {
             pool.shutdownNow();
+            cleanup(interviewId, List.of(jobId));
+        }
+    }
+
+    @Test
+    void c01ConcurrentClaimQueuedJobWithLeaseReturnsExactDbVersionAndMarksSentInRealMySql() throws Exception {
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL C-01 test");
+
+        Long interviewId = insertTestInterview(AnalysisStatus.TRANSCODING);
+        Long jobId = insertTestJob(interviewId, JobStatus.QUEUED, MqSendStatus.PENDING, LocalDateTime.now());
+
+        int threads = 16;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Integer> claimedVersions = new CopyOnWriteArrayList<>();
+        List<Future<?>> futures = new ArrayList<>();
+
+        try {
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    LocalDateTime now = LocalDateTime.now();
+                    Integer version = store.claimQueuedJobWithLease(
+                            jobId, 1, JobStage.TRANSCODING, now, now.plusMinutes(5));
+                    if (version != null) {
+                        claimedVersions.add(version);
+                    }
+                }));
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get(10, TimeUnit.SECONDS);
+            }
+
+            assertThat(claimedVersions).hasSize(1);
+            AnalysisJob claimed = store.findJobById(jobId);
+            assertThat(claimed.getStatus()).isEqualTo(JobStatus.RUNNING);
+            assertThat(claimed.getExecutionVersion()).isEqualTo(claimedVersions.getFirst());
+            assertThat(claimed.getMqSendStatus()).isEqualTo(MqSendStatus.SENT);
+            assertThat(claimed.getDispatchGeneration()).isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+            cleanup(interviewId, List.of(jobId));
+        }
+    }
+
+    @Test
+    void c02C04C05GenerationFencingLegacyPromoteAndCoalesceStagePreservationInRealMySql() {
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL generation test");
+
+        Long interviewId = insertTestInterview(AnalysisStatus.PROOFREADING);
+        LocalDateTime originalStartedAt = LocalDateTime.of(2026, 12, 10, 8, 30, 0);
+        AnalysisJob job = new AnalysisJob();
+        job.setInterviewId(interviewId);
+        job.setJobType(JobType.TRANSCRIBE_AND_PROOFREAD);
+        job.setStatus(JobStatus.QUEUED);
+        job.setCurrentStage(JobStage.PROOFREADING);
+        job.setMqSendStatus(MqSendStatus.PENDING);
+        job.setMqSendRetryCount(0);
+        job.setDispatchGeneration(1);
+        job.setStartedAt(originalStartedAt);
+        job.setCreatedAt(LocalDateTime.now().minusMinutes(1));
+        store.insertJob(job);
+        Long jobId = job.getId();
+
+        try {
+            // C-05: claim with fallback TRANSCODING must preserve PROOFREADING & originalStartedAt, and set SENT.
+            LocalDateTime t1 = LocalDateTime.now();
+            Integer v1 = store.claimQueuedJobWithLease(jobId, 1, JobStage.TRANSCODING, t1, t1.plusSeconds(30));
+            assertThat(v1).isEqualTo(1);
+            AnalysisJob afterClaim = store.findJobById(jobId);
+            assertThat(afterClaim.getCurrentStage()).isEqualTo(JobStage.PROOFREADING);
+            assertThat(afterClaim.getStartedAt()).isEqualTo(originalStartedAt);
+            assertThat(afterClaim.getMqSendStatus()).isEqualTo(MqSendStatus.SENT);
+
+            // C-02: Lease reclaim increments dispatch_generation 1 -> 2 and resets mq_send_status=PENDING.
+            LocalDateTime afterLease = t1.plusSeconds(60);
+            assertThat(store.reclaimExpiredRunningJob(jobId, v1, 1, afterLease, afterLease)).isTrue();
+            AnalysisJob reclaimed = store.findJobById(jobId);
+            assertThat(reclaimed.getDispatchGeneration()).isEqualTo(2);
+            assertThat(reclaimed.getMqSendStatus()).isEqualTo(MqSendStatus.PENDING);
+
+            // Stale gen-1 callback cannot mark gen-2 PENDING as SENT; stale gen-1 claim & DLQ are rejected.
+            assertThat(store.markJobMqSent(jobId, 1, "LATE-GEN1", afterLease)).isFalse();
+            assertThat(store.findJobById(jobId).getMqSendStatus()).isEqualTo(MqSendStatus.PENDING);
+            assertThat(store.claimQueuedJobWithLease(jobId, 1, JobStage.TRANSCODING, afterLease, afterLease.plusMinutes(5)))
+                    .isNull();
+            assertThat(store.markQueuedJobFailedByGeneration(jobId, 1, "stale dlq", afterLease)).isFalse();
+            assertThat(store.findJobById(jobId).getStatus()).isEqualTo(JobStatus.QUEUED);
+
+            // Gen-2 claim succeeds and still preserves PROOFREADING & originalStartedAt.
+            Integer v2 = store.claimQueuedJobWithLease(jobId, 2, JobStage.TRANSCODING, afterLease, afterLease.plusMinutes(5));
+            assertThat(v2).isEqualTo(3);
+            assertThat(store.findJobById(jobId).getCurrentStage()).isEqualTo(JobStage.PROOFREADING);
+            assertThat(store.findJobById(jobId).getStartedAt()).isEqualTo(originalStartedAt);
+
+            // C-04: Legacy QUEUED+SENT+gen=1 job promotes once to gen=2+PENDING, never twice.
+            Long legacyJobId = insertTestJob(interviewId, JobStatus.QUEUED, MqSendStatus.SENT, LocalDateTime.now());
+            try {
+                assertThat(store.promoteLegacyQueuedJobForRedelivery(legacyJobId, afterLease)).isTrue();
+                AnalysisJob promoted = store.findJobById(legacyJobId);
+                assertThat(promoted.getDispatchGeneration()).isEqualTo(2);
+                assertThat(promoted.getMqSendStatus()).isEqualTo(MqSendStatus.PENDING);
+                assertThat(promoted.getMqSendRetryCount()).isZero();
+                assertThat(store.promoteLegacyQueuedJobForRedelivery(legacyJobId, afterLease)).isFalse();
+            } finally {
+                analysisJobMapper.deleteById(legacyJobId);
+            }
+        } finally {
             cleanup(interviewId, List.of(jobId));
         }
     }

@@ -62,6 +62,12 @@ class MyBatisPipelineStoreTest {
 
     @Test
     void claimQueuedJobReturnsTrueOnlyWhenSingleRowUpdated() {
+        AnalysisJob queued = new AnalysisJob();
+        queued.setId(10L);
+        queued.setStatus(JobStatus.QUEUED);
+        queued.setExecutionVersion(0);
+        queued.setDispatchGeneration(1);
+        when(analysisJobMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(queued);
         when(analysisJobMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1, 0);
 
         assertThat(store.claimQueuedJob(10L, JobStage.TRANSCODING, LocalDateTime.now())).isTrue();
@@ -178,20 +184,64 @@ class MyBatisPipelineStoreTest {
 
     @Test
     void claimQueuedJobWithLeaseReturnsIncrementedExecutionVersionOrNull() {
+        AnalysisJob queued = new AnalysisJob();
+        queued.setId(30L);
+        queued.setStatus(JobStatus.QUEUED);
+        queued.setExecutionVersion(1);
+        queued.setDispatchGeneration(2);
+        when(analysisJobMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(queued);
         when(analysisJobMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1, 0);
-        AnalysisJob claimed = new AnalysisJob();
-        claimed.setId(30L);
-        claimed.setStatus(JobStatus.RUNNING);
-        claimed.setExecutionVersion(2);
-        when(analysisJobMapper.selectById(30L)).thenReturn(claimed);
 
+        // Wrong generation is rejected before update
+        assertThat(store.claimQueuedJobWithLease(
+                30L, 1, JobStage.TRANSCODING, LocalDateTime.now(), LocalDateTime.now().plusMinutes(5))).isNull();
+        verify(analysisJobMapper, never()).update(isNull(), any(LambdaUpdateWrapper.class));
+
+        // Matching generation returns oldVersion + 1 atomically and uses COALESCE + mq_send_status=SENT
         Integer version = store.claimQueuedJobWithLease(
-                30L, JobStage.TRANSCODING, LocalDateTime.now(), LocalDateTime.now().plusMinutes(5));
+                30L, 2, JobStage.TRANSCODING, LocalDateTime.now(), LocalDateTime.now().plusMinutes(5));
         assertThat(version).isEqualTo(2);
 
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<AnalysisJob>> captor =
+                ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(analysisJobMapper).update(isNull(), captor.capture());
+        String setSql = captor.getValue().getSqlSet();
+        assertThat(setSql).contains("COALESCE(current_stage");
+        assertThat(setSql).contains("COALESCE(started_at");
+        assertThat(setSql).contains("mq_send_status");
+        assertThat(captor.getValue().getParamNameValuePairs().values()).contains(MqSendStatus.SENT);
+
+        // CAS failure returns null
         Integer secondClaim = store.claimQueuedJobWithLease(
-                30L, JobStage.TRANSCODING, LocalDateTime.now(), LocalDateTime.now().plusMinutes(5));
+                30L, 2, JobStage.TRANSCODING, LocalDateTime.now(), LocalDateTime.now().plusMinutes(5));
         assertThat(secondClaim).isNull();
+    }
+
+    @Test
+    void markJobRunningConvergesMqSendStatusAndPreservesStageAndStartedAtViaCoalesce() {
+        when(analysisJobMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
+
+        assertThat(store.markJobRunning(77L, JobStage.TRANSCODING, LocalDateTime.now())).isTrue();
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<AnalysisJob>> captor =
+                ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(analysisJobMapper).update(isNull(), captor.capture());
+        String setSql = captor.getValue().getSqlSet();
+        assertThat(setSql).contains("COALESCE(current_stage");
+        assertThat(setSql).contains("COALESCE(started_at");
+        assertThat(setSql).contains("mq_send_status");
+        assertThat(captor.getValue().getParamNameValuePairs().values()).contains(MqSendStatus.SENT);
+    }
+
+    @Test
+    void dlqGenerationFailAndLegacyPromoteDelegateToStrictCasUpdates() {
+        LocalDateTime now = LocalDateTime.now();
+        when(analysisJobMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1, 1);
+
+        assertThat(store.markQueuedJobFailedByGeneration(88L, 2, "dlq", now)).isTrue();
+        assertThat(store.promoteLegacyQueuedJobForRedelivery(89L, now)).isTrue();
     }
 
     @Test

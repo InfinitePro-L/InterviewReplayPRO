@@ -107,6 +107,26 @@ class StageTwoMqConsumerTest {
         assertThat(store.findInterviewById(record.getId()).getAnalysisStatus()).isEqualTo(AnalysisStatus.EXTRACT_FAILED);
     }
 
+    @Test
+    void c04LegacyNullGenerationMessageNeverClaimsGenerationTwoStageTwoJob() {
+        InterviewRecord record = saveInterviewWithTranscript(AnalysisStatus.EXTRACTING);
+        AnalysisJob job = insertJob(record.getId(), JobStatus.QUEUED);
+        job.setDispatchGeneration(2);
+        when(llmClient.extractQaList(any())).thenReturn(new QaExtractResult(
+                List.of(new ExtractedQa(QaCategory.FUNDAMENTALS, "JVM 内存模型？", "堆和栈", 1, 1)),
+                100, 50, "stop"));
+
+        // Legacy message (dispatchGeneration == null -> normalized to 1) must be fenced out of gen-2 job.
+        consumer.onMessage(new AnalysisJobMessage(job.getId(), record.getId(), JobType.EXTRACT_QA, false));
+        verify(llmClient, never()).extractQaList(any());
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.QUEUED);
+
+        // Gen-2 message succeeds cleanly.
+        consumer.onMessage(new AnalysisJobMessage(job.getId(), record.getId(), JobType.EXTRACT_QA, false, 2));
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus()).isEqualTo(AnalysisStatus.COMPLETED);
+    }
+
     private InterviewRecord saveInterviewWithTranscript(AnalysisStatus status) {
         InterviewRecord record = new InterviewRecord();
         record.setCompany("Stage2Co");

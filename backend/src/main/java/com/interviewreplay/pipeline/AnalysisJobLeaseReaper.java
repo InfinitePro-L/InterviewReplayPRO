@@ -1,7 +1,6 @@
 package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
-import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.config.AnalysisRecoveryProperties;
@@ -77,6 +76,7 @@ public class AnalysisJobLeaseReaper {
             Long jobId = job.getId();
             Long interviewId = job.getInterviewId();
             int expectedVersion = job.getExecutionVersion() != null ? job.getExecutionVersion() : 0;
+            int expectedGeneration = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
             int recoveryCount = job.getRecoveryCount() != null ? job.getRecoveryCount() : 0;
 
             try {
@@ -91,7 +91,7 @@ public class AnalysisJobLeaseReaper {
                 if (recoveryCount >= maxAttempts) {
                     PipelineStateMachine.assertTransition(JobStatus.RUNNING, JobStatus.FAILED);
                     boolean isSummaryJob = job.getJobType() == JobType.GENERATE_SUMMARY;
-                    AnalysisStatus failedStatus = isSummaryJob ? null : resolveFailedStatus(job);
+                    AnalysisStatus failedStatus = isSummaryJob ? null : AnalysisDispatcher.resolveFailedStatus(job);
                     boolean marked = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                         if (store.isInterviewDeleted(interviewId)) {
                             store.markJobCancelled(jobId, cutoff);
@@ -121,44 +121,24 @@ public class AnalysisJobLeaseReaper {
                 }
 
                 PipelineStateMachine.assertTransition(JobStatus.RUNNING, JobStatus.QUEUED);
-                boolean reclaimed = store.reclaimExpiredRunningJob(jobId, expectedVersion, cutoff, cutoff);
+                boolean reclaimed = store.reclaimExpiredRunningJob(
+                        jobId, expectedVersion, expectedGeneration, cutoff, cutoff);
                 if (!reclaimed) {
                     continue;
                 }
 
-                boolean resumeAsrPolling = shouldResumeAsrPolling(job);
+                int nextGeneration = expectedGeneration + 1;
+                boolean resumeAsrPolling = AnalysisDispatcher.shouldResumeAsrPolling(job);
                 log.warn("LeaseReaper reclaimed expired zombie jobId={}, interviewId={}, oldVersion={}, "
-                                + "recoveryAttempt={}/{}, resumeAsrPolling={}",
-                        jobId, interviewId, expectedVersion, recoveryCount + 1, maxAttempts, resumeAsrPolling);
-                dispatcher.sendAsync(jobId, interviewId, job.getJobType(), resumeAsrPolling);
+                                + "oldGen={}, newGen={}, recoveryAttempt={}/{}, resumeAsrPolling={}",
+                        jobId, interviewId, expectedVersion, expectedGeneration, nextGeneration,
+                        recoveryCount + 1, maxAttempts, resumeAsrPolling);
+                dispatcher.sendAsync(jobId, interviewId, job.getJobType(), resumeAsrPolling, nextGeneration);
                 handled++;
             } catch (Exception ex) {
                 log.error("LeaseReaper failed while handling expired jobId={}: {}", jobId, ex.getMessage(), ex);
             }
         }
         return handled;
-    }
-
-    private static boolean shouldResumeAsrPolling(AnalysisJob job) {
-        return job.getJobType() == JobType.TRANSCRIBE_AND_PROOFREAD
-                && job.getCurrentStage() == JobStage.TRANSCRIBING
-                && job.getExternalTaskId() != null
-                && !job.getExternalTaskId().isBlank();
-    }
-
-    private static AnalysisStatus resolveFailedStatus(AnalysisJob job) {
-        if (job.getCurrentStage() != null) {
-            return switch (job.getCurrentStage()) {
-                case TRANSCODING, TRANSCRIBING -> AnalysisStatus.TRANSCRIBE_FAILED;
-                case PROOFREADING -> AnalysisStatus.PROOFREAD_FAILED;
-                case EXTRACTING -> AnalysisStatus.EXTRACT_FAILED;
-                case SUMMARIZING -> throw new IllegalStateException(
-                        "SUMMARIZING does not map to InterviewRecord.analysisStatus");
-            };
-        }
-        if (job.getJobType() != null) {
-            return AnalysisDispatcher.failedStatusFor(job.getJobType());
-        }
-        return AnalysisStatus.TRANSCRIBE_FAILED;
     }
 }

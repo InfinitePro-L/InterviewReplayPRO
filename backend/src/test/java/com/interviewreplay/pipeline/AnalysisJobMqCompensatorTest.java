@@ -17,6 +17,7 @@ import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
 import java.time.LocalDateTime;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
@@ -125,6 +126,61 @@ class AnalysisJobMqCompensatorTest {
         assertThat(processed).isEqualTo(1);
         verify(rocketMQTemplate, never()).asyncSend(any(), any(Message.class), any(SendCallback.class));
         assertThat(store.findJobById(deletedInterviewJob.getId()).getStatus()).isEqualTo(JobStatus.CANCELLED);
+    }
+
+    @Test
+    void c04CompensatorPropagatesGenerationTwoAndResumeAsrPollingFlag() {
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCRIBING);
+        LocalDateTime now = LocalDateTime.now();
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD,
+                JobStatus.QUEUED, MqSendStatus.PENDING, 0, now.minusSeconds(30));
+        job.setCurrentStage(JobStage.TRANSCRIBING);
+        job.setExternalTaskId("asr-task-999");
+        job.setDispatchGeneration(2);
+
+        AtomicReference<AnalysisJobMessage> sentPayload = new AtomicReference<>();
+        doAnswer(inv -> {
+            Message<?> msg = inv.getArgument(1);
+            sentPayload.set((AnalysisJobMessage) msg.getPayload());
+            SendCallback callback = inv.getArgument(2);
+            SendResult result = new SendResult();
+            result.setMsgId("GEN2-MSG-1");
+            callback.onSuccess(result);
+            return null;
+        }).when(rocketMQTemplate).asyncSend(eq("test-stage1-topic"), any(Message.class), any(SendCallback.class));
+
+        int processed = compensator.compensatePendingJobs(now);
+
+        assertThat(processed).isEqualTo(1);
+        assertThat(sentPayload.get()).isNotNull();
+        assertThat(sentPayload.get().getDispatchGeneration()).isEqualTo(2);
+        assertThat(sentPayload.get().isResumeAsrPolling()).isTrue();
+        assertThat(store.findJobById(job.getId()).getMqSendStatus()).isEqualTo(MqSendStatus.SENT);
+        assertThat(store.findJobById(job.getId()).getMqMsgId()).isEqualTo("GEN2-MSG-1");
+    }
+
+    @Test
+    void c05CompensatorExhaustedInProofreadingMarksProofreadFailedAndRejectsRunningJobs() {
+        InterviewRecord record = saveInterview(AnalysisStatus.PROOFREADING);
+        LocalDateTime now = LocalDateTime.now();
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD,
+                JobStatus.QUEUED, MqSendStatus.PENDING, 3, now.minusMinutes(2));
+        job.setCurrentStage(JobStage.PROOFREADING);
+        job.setDispatchGeneration(2);
+
+        // Wrong generation or RUNNING status must be rejected by markJobMqSendFailed
+        assertThat(store.markJobMqSendFailed(job.getId(), 1, "wrong gen", now)).isFalse();
+        job.setStatus(JobStatus.RUNNING);
+        assertThat(store.markJobMqSendFailed(job.getId(), 2, "running job", now)).isFalse();
+
+        // Restore QUEUED and let compensator mark send exhausted -> PROOFREAD_FAILED
+        job.setStatus(JobStatus.QUEUED);
+        int processed = compensator.compensatePendingJobs(now);
+
+        assertThat(processed).isEqualTo(1);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.PROOFREAD_FAILED);
     }
 
     private InterviewRecord saveInterview(AnalysisStatus status) {

@@ -73,43 +73,47 @@ public class AnalysisJobMqCompensator {
                 continue;
             }
 
+            int generation = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
             int retryCount = job.getMqSendRetryCount() != null ? job.getMqSendRetryCount() : 0;
             if (retryCount >= mqProperties.getCompensateMaxRetries()) {
-                markSendExhausted(job, now);
+                markSendExhausted(job, generation, now);
                 processed++;
                 continue;
             }
 
-            if (store.recordJobMqSendAttempt(jobId, now)) {
-                log.info("Compensator re-dispatching pending jobId={} (attempt {}/{})",
-                        jobId, retryCount + 1, mqProperties.getCompensateMaxRetries());
-                dispatcher.sendAsync(jobId, interviewId, job.getJobType(), false);
+            if (store.recordJobMqSendAttempt(jobId, generation, now)) {
+                boolean resumeAsrPolling = AnalysisDispatcher.shouldResumeAsrPolling(job);
+                log.info("Compensator re-dispatching pending jobId={} (gen={}, attempt {}/{}, resumeAsrPolling={})",
+                        jobId, generation, retryCount + 1, mqProperties.getCompensateMaxRetries(), resumeAsrPolling);
+                dispatcher.sendAsync(jobId, interviewId, job.getJobType(), resumeAsrPolling, generation);
                 processed++;
             }
         }
         return processed;
     }
 
-    private void markSendExhausted(AnalysisJob job, LocalDateTime now) {
+    private void markSendExhausted(AnalysisJob job, int generation, LocalDateTime now) {
         Long jobId = job.getId();
         Long interviewId = job.getInterviewId();
         boolean isSummaryJob = job.getJobType() == JobType.GENERATE_SUMMARY;
-        AnalysisStatus failedStatus = isSummaryJob ? null : AnalysisDispatcher.failedStatusFor(job.getJobType());
         transactionTemplate.executeWithoutResult(status -> {
             if (store.isInterviewDeleted(interviewId)) {
                 store.markJobCancelled(jobId, now);
                 return;
             }
-            boolean marked = store.markJobMqSendFailed(jobId, SEND_EXHAUSTED_MESSAGE, now);
+            boolean marked = store.markJobMqSendFailed(jobId, generation, SEND_EXHAUSTED_MESSAGE, now);
             if (marked) {
+                AnalysisJob latestJob = store.findJobById(jobId);
                 if (isSummaryJob) {
                     store.markSummaryFailedIfActiveJob(interviewId, jobId, SEND_EXHAUSTED_MESSAGE);
                 } else {
+                    AnalysisStatus failedStatus = AnalysisDispatcher.resolveFailedStatus(
+                            latestJob != null ? latestJob : job);
                     store.markInterviewFailedIfLatestJob(interviewId, jobId, failedStatus, SEND_EXHAUSTED_MESSAGE);
                 }
             }
         });
-        log.error("ALERT: RocketMQ send retries exhausted for jobId={}, interviewId={}, jobType={}; marked FAILED",
-                jobId, interviewId, job.getJobType());
+        log.error("ALERT: RocketMQ send retries exhausted for jobId={}, interviewId={}, jobType={}, gen={}; marked FAILED",
+                jobId, interviewId, job.getJobType(), generation);
     }
 }

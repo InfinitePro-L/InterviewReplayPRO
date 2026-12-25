@@ -142,6 +142,7 @@ public class SummaryService {
             job.setInputTranscriptVersion(transcriptVersion);
             job.setMqSendStatus(MqSendStatus.PENDING);
             job.setMqSendRetryCount(0);
+            job.setDispatchGeneration(1);
             job.setCreatedAt(LocalDateTime.now());
             store.insertJob(job);
 

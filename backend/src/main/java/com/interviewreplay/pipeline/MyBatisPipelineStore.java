@@ -26,8 +26,11 @@ import com.interviewreplay.mapper.InterviewSummaryMapper;
 import com.interviewreplay.mapper.TranscriptSegmentMapper;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Repository
 public class MyBatisPipelineStore implements PipelineStore {
@@ -57,13 +60,14 @@ public class MyBatisPipelineStore implements PipelineStore {
     private final InterviewQaMapper interviewQaMapper;
     private final InterviewSummaryMapper interviewSummaryMapper;
     private final GradInterviewExtMapper gradInterviewExtMapper;
+    private final TransactionTemplate transactionTemplate;
 
     public MyBatisPipelineStore(
             InterviewRecordMapper interviewRecordMapper,
             AnalysisJobMapper analysisJobMapper,
             TranscriptSegmentMapper transcriptSegmentMapper,
             InterviewQaMapper interviewQaMapper) {
-        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper, null, null);
+        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper, null, null, null);
     }
 
     public MyBatisPipelineStore(
@@ -72,7 +76,19 @@ public class MyBatisPipelineStore implements PipelineStore {
             TranscriptSegmentMapper transcriptSegmentMapper,
             InterviewQaMapper interviewQaMapper,
             InterviewSummaryMapper interviewSummaryMapper) {
-        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper, interviewSummaryMapper, null);
+        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper,
+                interviewSummaryMapper, null, null);
+    }
+
+    public MyBatisPipelineStore(
+            InterviewRecordMapper interviewRecordMapper,
+            AnalysisJobMapper analysisJobMapper,
+            TranscriptSegmentMapper transcriptSegmentMapper,
+            InterviewQaMapper interviewQaMapper,
+            InterviewSummaryMapper interviewSummaryMapper,
+            GradInterviewExtMapper gradInterviewExtMapper) {
+        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper,
+                interviewSummaryMapper, gradInterviewExtMapper, null);
     }
 
     @Autowired
@@ -82,13 +98,15 @@ public class MyBatisPipelineStore implements PipelineStore {
             TranscriptSegmentMapper transcriptSegmentMapper,
             InterviewQaMapper interviewQaMapper,
             InterviewSummaryMapper interviewSummaryMapper,
-            GradInterviewExtMapper gradInterviewExtMapper) {
+            GradInterviewExtMapper gradInterviewExtMapper,
+            PlatformTransactionManager transactionManager) {
         this.interviewRecordMapper = interviewRecordMapper;
         this.analysisJobMapper = analysisJobMapper;
         this.transcriptSegmentMapper = transcriptSegmentMapper;
         this.interviewQaMapper = interviewQaMapper;
         this.interviewSummaryMapper = interviewSummaryMapper;
         this.gradInterviewExtMapper = gradInterviewExtMapper;
+        this.transactionTemplate = transactionManager != null ? new TransactionTemplate(transactionManager) : null;
     }
 
     @Override
@@ -273,27 +291,19 @@ public class MyBatisPipelineStore implements PipelineStore {
                 .eq(AnalysisJob::getId, jobId)
                 .in(AnalysisJob::getStatus, INCOMPLETE_STATUSES)
                 .set(AnalysisJob::getStatus, JobStatus.RUNNING)
-                .set(AnalysisJob::getCurrentStage, stage);
+                .set(AnalysisJob::getMqSendStatus, MqSendStatus.SENT);
+        if (stage != null) {
+            wrapper.setSql("current_stage = COALESCE(current_stage, {0})", stage.name());
+        }
         if (startedAt != null) {
-            wrapper.set(AnalysisJob::getStartedAt, startedAt);
+            wrapper.setSql("started_at = COALESCE(started_at, {0})", startedAt);
         }
         return analysisJobMapper.update(null, wrapper) == 1;
     }
 
     @Override
     public boolean claimQueuedJob(Long jobId, JobStage stage, LocalDateTime startedAt) {
-        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
-                .eq(AnalysisJob::getId, jobId)
-                .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
-                .set(AnalysisJob::getStatus, JobStatus.RUNNING)
-                .setSql("execution_version = execution_version + 1");
-        if (stage != null) {
-            wrapper.set(AnalysisJob::getCurrentStage, stage);
-        }
-        if (startedAt != null) {
-            wrapper.set(AnalysisJob::getStartedAt, startedAt);
-        }
-        return analysisJobMapper.update(null, wrapper) == 1;
+        return claimQueuedJobWithLease(jobId, 1, stage, startedAt, null) != null;
     }
 
     @Override
@@ -302,26 +312,66 @@ public class MyBatisPipelineStore implements PipelineStore {
             JobStage stage,
             LocalDateTime startedAt,
             LocalDateTime leaseExpireAt) {
+        return claimQueuedJobWithLease(jobId, 1, stage, startedAt, leaseExpireAt);
+    }
+
+    @Override
+    public Integer claimQueuedJobWithLease(
+            Long jobId,
+            int expectedDispatchGeneration,
+            JobStage fallbackStage,
+            LocalDateTime startedAt,
+            LocalDateTime leaseExpireAt) {
+        if (jobId == null || expectedDispatchGeneration < 1) {
+            return null;
+        }
+        Supplier<Integer> claimAction = () -> doClaimQueuedJobWithLease(
+                jobId, expectedDispatchGeneration, fallbackStage, startedAt, leaseExpireAt);
+        if (transactionTemplate != null) {
+            return transactionTemplate.execute(status -> claimAction.get());
+        }
+        return claimAction.get();
+    }
+
+    private Integer doClaimQueuedJobWithLease(
+            Long jobId,
+            int expectedDispatchGeneration,
+            JobStage fallbackStage,
+            LocalDateTime startedAt,
+            LocalDateTime leaseExpireAt) {
+        AnalysisJob locked = analysisJobMapper.selectOne(new LambdaQueryWrapper<AnalysisJob>()
+                .select(AnalysisJob::getId,
+                        AnalysisJob::getStatus,
+                        AnalysisJob::getExecutionVersion,
+                        AnalysisJob::getDispatchGeneration)
+                .eq(AnalysisJob::getId, jobId)
+                .last("FOR UPDATE"));
+        if (locked == null || locked.getStatus() != JobStatus.QUEUED) {
+            return null;
+        }
+        int currentGeneration = locked.getDispatchGeneration() != null ? locked.getDispatchGeneration() : 1;
+        if (currentGeneration != expectedDispatchGeneration) {
+            return null;
+        }
+        int oldVersion = locked.getExecutionVersion() != null ? locked.getExecutionVersion() : 0;
+        int nextVersion = oldVersion + 1;
+
         LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
                 .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .eq(AnalysisJob::getExecutionVersion, oldVersion)
+                .eq(AnalysisJob::getDispatchGeneration, expectedDispatchGeneration)
                 .set(AnalysisJob::getStatus, JobStatus.RUNNING)
-                .setSql("execution_version = execution_version + 1")
+                .set(AnalysisJob::getExecutionVersion, nextVersion)
+                .set(AnalysisJob::getMqSendStatus, MqSendStatus.SENT)
                 .set(AnalysisJob::getLeaseExpireAt, leaseExpireAt);
-        if (stage != null) {
-            wrapper.set(AnalysisJob::getCurrentStage, stage);
+        if (fallbackStage != null) {
+            wrapper.setSql("current_stage = COALESCE(current_stage, {0})", fallbackStage.name());
         }
         if (startedAt != null) {
-            wrapper.set(AnalysisJob::getStartedAt, startedAt);
+            wrapper.setSql("started_at = COALESCE(started_at, {0})", startedAt);
         }
-        if (analysisJobMapper.update(null, wrapper) != 1) {
-            return null;
-        }
-        AnalysisJob claimed = analysisJobMapper.selectById(jobId);
-        if (claimed == null || claimed.getStatus() != JobStatus.RUNNING) {
-            return null;
-        }
-        return claimed.getExecutionVersion() != null ? claimed.getExecutionVersion() : 1;
+        return analysisJobMapper.update(null, wrapper) == 1 ? nextVersion : null;
     }
 
     @Override
@@ -351,15 +401,27 @@ public class MyBatisPipelineStore implements PipelineStore {
             int expectedVersion,
             LocalDateTime cutoff,
             LocalDateTime reclaimedAt) {
+        return reclaimExpiredRunningJob(jobId, expectedVersion, 1, cutoff, reclaimedAt);
+    }
+
+    @Override
+    public boolean reclaimExpiredRunningJob(
+            Long jobId,
+            int expectedVersion,
+            int expectedDispatchGeneration,
+            LocalDateTime cutoff,
+            LocalDateTime reclaimedAt) {
         LocalDateTime ts = reclaimedAt != null ? reclaimedAt : LocalDateTime.now();
         return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
                 .eq(AnalysisJob::getStatus, JobStatus.RUNNING)
                 .eq(AnalysisJob::getExecutionVersion, expectedVersion)
+                .eq(AnalysisJob::getDispatchGeneration, expectedDispatchGeneration)
                 .isNotNull(AnalysisJob::getLeaseExpireAt)
                 .lt(AnalysisJob::getLeaseExpireAt, cutoff)
                 .set(AnalysisJob::getStatus, JobStatus.QUEUED)
                 .setSql("execution_version = execution_version + 1")
+                .setSql("dispatch_generation = dispatch_generation + 1")
                 .setSql("recovery_count = recovery_count + 1")
                 .set(AnalysisJob::getLeaseExpireAt, null)
                 .set(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
@@ -409,9 +471,15 @@ public class MyBatisPipelineStore implements PipelineStore {
 
     @Override
     public boolean markJobMqSent(Long jobId, String msgId, LocalDateTime sentAt) {
+        return markJobMqSent(jobId, 1, msgId, sentAt);
+    }
+
+    @Override
+    public boolean markJobMqSent(Long jobId, int dispatchGeneration, String msgId, LocalDateTime sentAt) {
         LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
                 .eq(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
+                .eq(AnalysisJob::getDispatchGeneration, dispatchGeneration)
                 .set(AnalysisJob::getMqSendStatus, MqSendStatus.SENT)
                 .set(AnalysisJob::getMqMsgId, msgId)
                 .set(AnalysisJob::getMqLastSendAt, sentAt != null ? sentAt : LocalDateTime.now());
@@ -420,10 +488,16 @@ public class MyBatisPipelineStore implements PipelineStore {
 
     @Override
     public boolean recordJobMqSendAttempt(Long jobId, LocalDateTime attemptedAt) {
+        return recordJobMqSendAttempt(jobId, 1, attemptedAt);
+    }
+
+    @Override
+    public boolean recordJobMqSendAttempt(Long jobId, int dispatchGeneration, LocalDateTime attemptedAt) {
         LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
                 .eq(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
                 .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .eq(AnalysisJob::getDispatchGeneration, dispatchGeneration)
                 .setSql("mq_send_retry_count = mq_send_retry_count + 1")
                 .set(AnalysisJob::getMqLastSendAt, attemptedAt != null ? attemptedAt : LocalDateTime.now());
         return analysisJobMapper.update(null, wrapper) == 1;
@@ -431,17 +505,58 @@ public class MyBatisPipelineStore implements PipelineStore {
 
     @Override
     public boolean markJobMqSendFailed(Long jobId, String errorMessage, LocalDateTime failedAt) {
+        return markJobMqSendFailed(jobId, 1, errorMessage, failedAt);
+    }
+
+    @Override
+    public boolean markJobMqSendFailed(
+            Long jobId,
+            int dispatchGeneration,
+            String errorMessage,
+            LocalDateTime failedAt) {
         LocalDateTime ts = failedAt != null ? failedAt : LocalDateTime.now();
         LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
                 .eq(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
-                .in(AnalysisJob::getStatus, INCOMPLETE_STATUSES)
+                .eq(AnalysisJob::getDispatchGeneration, dispatchGeneration)
                 .set(AnalysisJob::getMqSendStatus, MqSendStatus.FAILED)
                 .set(AnalysisJob::getMqLastSendAt, ts)
                 .set(AnalysisJob::getStatus, JobStatus.FAILED)
                 .set(AnalysisJob::getErrorMessage, truncate(errorMessage))
                 .set(AnalysisJob::getFinishedAt, ts);
         return analysisJobMapper.update(null, wrapper) == 1;
+    }
+
+    @Override
+    public boolean markQueuedJobFailedByGeneration(
+            Long jobId,
+            int expectedDispatchGeneration,
+            String errorMessage,
+            LocalDateTime finishedAt) {
+        LocalDateTime ts = finishedAt != null ? finishedAt : LocalDateTime.now();
+        return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .eq(AnalysisJob::getDispatchGeneration, expectedDispatchGeneration)
+                .set(AnalysisJob::getStatus, JobStatus.FAILED)
+                .set(AnalysisJob::getLeaseExpireAt, null)
+                .set(AnalysisJob::getErrorMessage, truncate(errorMessage))
+                .set(AnalysisJob::getFinishedAt, ts)) == 1;
+    }
+
+    @Override
+    public boolean promoteLegacyQueuedJobForRedelivery(Long jobId, LocalDateTime promotedAt) {
+        LocalDateTime ts = promotedAt != null ? promotedAt : LocalDateTime.now();
+        return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .eq(AnalysisJob::getMqSendStatus, MqSendStatus.SENT)
+                .eq(AnalysisJob::getDispatchGeneration, 1)
+                .set(AnalysisJob::getDispatchGeneration, 2)
+                .set(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
+                .set(AnalysisJob::getMqSendRetryCount, 0)
+                .set(AnalysisJob::getMqLastSendAt, ts)) == 1;
     }
 
     @Override

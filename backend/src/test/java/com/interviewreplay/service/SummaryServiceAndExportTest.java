@@ -363,6 +363,9 @@ class SummaryServiceAndExportTest {
             if (job.getId() == null) {
                 job.setId(jobSeq.getAndIncrement());
             }
+            if (job.getDispatchGeneration() == null) {
+                job.setDispatchGeneration(1);
+            }
             jobs.put(job.getId(), job);
         }
 

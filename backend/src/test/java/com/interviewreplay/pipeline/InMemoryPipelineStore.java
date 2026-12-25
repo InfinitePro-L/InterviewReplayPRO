@@ -302,6 +302,9 @@ final class InMemoryPipelineStore implements PipelineStore {
         if (job.getRecoveryCount() == null) {
             job.setRecoveryCount(0);
         }
+        if (job.getDispatchGeneration() == null) {
+            job.setDispatchGeneration(1);
+        }
         jobs.put(job.getId(), job);
     }
 
@@ -334,8 +337,11 @@ final class InMemoryPipelineStore implements PipelineStore {
             return false;
         }
         job.setStatus(JobStatus.RUNNING);
-        job.setCurrentStage(stage);
-        if (startedAt != null) {
+        job.setMqSendStatus(MqSendStatus.SENT);
+        if (job.getCurrentStage() == null && stage != null) {
+            job.setCurrentStage(stage);
+        }
+        if (job.getStartedAt() == null && startedAt != null) {
             job.setStartedAt(startedAt);
         }
         return true;
@@ -343,7 +349,7 @@ final class InMemoryPipelineStore implements PipelineStore {
 
     @Override
     public synchronized boolean claimQueuedJob(Long jobId, JobStage stage, LocalDateTime startedAt) {
-        return claimQueuedJobWithLease(jobId, stage, startedAt, null) != null;
+        return claimQueuedJobWithLease(jobId, 1, stage, startedAt, null) != null;
     }
 
     @Override
@@ -352,18 +358,33 @@ final class InMemoryPipelineStore implements PipelineStore {
             JobStage stage,
             LocalDateTime startedAt,
             LocalDateTime leaseExpireAt) {
+        return claimQueuedJobWithLease(jobId, 1, stage, startedAt, leaseExpireAt);
+    }
+
+    @Override
+    public synchronized Integer claimQueuedJobWithLease(
+            Long jobId,
+            int expectedDispatchGeneration,
+            JobStage fallbackStage,
+            LocalDateTime startedAt,
+            LocalDateTime leaseExpireAt) {
         AnalysisJob job = jobs.get(jobId);
-        if (job == null || job.getStatus() != JobStatus.QUEUED) {
+        if (job == null || job.getStatus() != JobStatus.QUEUED || expectedDispatchGeneration < 1) {
+            return null;
+        }
+        int currentGen = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
+        if (currentGen != expectedDispatchGeneration) {
             return null;
         }
         int nextVersion = (job.getExecutionVersion() != null ? job.getExecutionVersion() : 0) + 1;
         job.setStatus(JobStatus.RUNNING);
         job.setExecutionVersion(nextVersion);
+        job.setMqSendStatus(MqSendStatus.SENT);
         job.setLeaseExpireAt(leaseExpireAt);
-        if (stage != null) {
-            job.setCurrentStage(stage);
+        if (job.getCurrentStage() == null && fallbackStage != null) {
+            job.setCurrentStage(fallbackStage);
         }
-        if (startedAt != null) {
+        if (job.getStartedAt() == null && startedAt != null) {
             job.setStartedAt(startedAt);
         }
         return nextVersion;
@@ -398,6 +419,16 @@ final class InMemoryPipelineStore implements PipelineStore {
             int expectedVersion,
             LocalDateTime cutoff,
             LocalDateTime reclaimedAt) {
+        return reclaimExpiredRunningJob(jobId, expectedVersion, 1, cutoff, reclaimedAt);
+    }
+
+    @Override
+    public synchronized boolean reclaimExpiredRunningJob(
+            Long jobId,
+            int expectedVersion,
+            int expectedDispatchGeneration,
+            LocalDateTime cutoff,
+            LocalDateTime reclaimedAt) {
         AnalysisJob job = jobs.get(jobId);
         if (job == null
                 || job.getStatus() != JobStatus.RUNNING
@@ -406,9 +437,14 @@ final class InMemoryPipelineStore implements PipelineStore {
                 || !job.getLeaseExpireAt().isBefore(cutoff)) {
             return false;
         }
+        int currentGen = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
+        if (currentGen != expectedDispatchGeneration) {
+            return false;
+        }
         LocalDateTime ts = reclaimedAt != null ? reclaimedAt : LocalDateTime.now();
         job.setStatus(JobStatus.QUEUED);
         job.setExecutionVersion(expectedVersion + 1);
+        job.setDispatchGeneration(currentGen + 1);
         job.setRecoveryCount((job.getRecoveryCount() != null ? job.getRecoveryCount() : 0) + 1);
         job.setLeaseExpireAt(null);
         job.setMqSendStatus(MqSendStatus.PENDING);
@@ -463,8 +499,17 @@ final class InMemoryPipelineStore implements PipelineStore {
 
     @Override
     public synchronized boolean markJobMqSent(Long jobId, String msgId, LocalDateTime sentAt) {
+        return markJobMqSent(jobId, 1, msgId, sentAt);
+    }
+
+    @Override
+    public synchronized boolean markJobMqSent(Long jobId, int dispatchGeneration, String msgId, LocalDateTime sentAt) {
         AnalysisJob job = jobs.get(jobId);
         if (job == null || job.getMqSendStatus() != MqSendStatus.PENDING) {
+            return false;
+        }
+        int currentGen = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
+        if (currentGen != dispatchGeneration) {
             return false;
         }
         job.setMqSendStatus(MqSendStatus.SENT);
@@ -475,10 +520,19 @@ final class InMemoryPipelineStore implements PipelineStore {
 
     @Override
     public synchronized boolean recordJobMqSendAttempt(Long jobId, LocalDateTime attemptedAt) {
+        return recordJobMqSendAttempt(jobId, 1, attemptedAt);
+    }
+
+    @Override
+    public synchronized boolean recordJobMqSendAttempt(Long jobId, int dispatchGeneration, LocalDateTime attemptedAt) {
         AnalysisJob job = jobs.get(jobId);
         if (job == null
                 || job.getMqSendStatus() != MqSendStatus.PENDING
                 || job.getStatus() != JobStatus.QUEUED) {
+            return false;
+        }
+        int currentGen = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
+        if (currentGen != dispatchGeneration) {
             return false;
         }
         int current = job.getMqSendRetryCount() != null ? job.getMqSendRetryCount() : 0;
@@ -489,10 +543,23 @@ final class InMemoryPipelineStore implements PipelineStore {
 
     @Override
     public synchronized boolean markJobMqSendFailed(Long jobId, String errorMessage, LocalDateTime failedAt) {
+        return markJobMqSendFailed(jobId, 1, errorMessage, failedAt);
+    }
+
+    @Override
+    public synchronized boolean markJobMqSendFailed(
+            Long jobId,
+            int dispatchGeneration,
+            String errorMessage,
+            LocalDateTime failedAt) {
         AnalysisJob job = jobs.get(jobId);
         if (job == null
                 || job.getMqSendStatus() != MqSendStatus.PENDING
-                || (job.getStatus() != JobStatus.QUEUED && job.getStatus() != JobStatus.RUNNING)) {
+                || job.getStatus() != JobStatus.QUEUED) {
+            return false;
+        }
+        int currentGen = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
+        if (currentGen != dispatchGeneration) {
             return false;
         }
         LocalDateTime ts = failedAt != null ? failedAt : LocalDateTime.now();
@@ -501,6 +568,48 @@ final class InMemoryPipelineStore implements PipelineStore {
         job.setStatus(JobStatus.FAILED);
         job.setErrorMessage(errorMessage);
         job.setFinishedAt(ts);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markQueuedJobFailedByGeneration(
+            Long jobId,
+            int expectedDispatchGeneration,
+            String errorMessage,
+            LocalDateTime finishedAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null || job.getStatus() != JobStatus.QUEUED) {
+            return false;
+        }
+        int currentGen = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
+        if (currentGen != expectedDispatchGeneration) {
+            return false;
+        }
+        LocalDateTime ts = finishedAt != null ? finishedAt : LocalDateTime.now();
+        job.setStatus(JobStatus.FAILED);
+        job.setLeaseExpireAt(null);
+        job.setErrorMessage(errorMessage);
+        job.setFinishedAt(ts);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean promoteLegacyQueuedJobForRedelivery(Long jobId, LocalDateTime promotedAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null
+                || job.getStatus() != JobStatus.QUEUED
+                || job.getMqSendStatus() != MqSendStatus.SENT) {
+            return false;
+        }
+        int currentGen = job.getDispatchGeneration() != null ? job.getDispatchGeneration() : 1;
+        if (currentGen != 1) {
+            return false;
+        }
+        LocalDateTime ts = promotedAt != null ? promotedAt : LocalDateTime.now();
+        job.setDispatchGeneration(2);
+        job.setMqSendStatus(MqSendStatus.PENDING);
+        job.setMqSendRetryCount(0);
+        job.setMqLastSendAt(ts);
         return true;
     }
 

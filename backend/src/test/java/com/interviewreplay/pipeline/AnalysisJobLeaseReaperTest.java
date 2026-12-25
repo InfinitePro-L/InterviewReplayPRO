@@ -3,6 +3,7 @@ package com.interviewreplay.pipeline;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -54,12 +55,13 @@ class AnalysisJobLeaseReaperTest {
         AnalysisJob updated = store.findJobById(job.getId());
         assertThat(updated.getStatus()).isEqualTo(JobStatus.QUEUED);
         assertThat(updated.getExecutionVersion()).isEqualTo(2);
+        assertThat(updated.getDispatchGeneration()).isEqualTo(2);
         assertThat(updated.getRecoveryCount()).isEqualTo(1);
         assertThat(updated.getLeaseExpireAt()).isNull();
         assertThat(updated.getMqSendStatus()).isEqualTo(MqSendStatus.PENDING);
         assertThat(updated.getMqSendRetryCount()).isZero();
         verify(dispatcher, times(1))
-                .sendAsync(job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, true);
+                .sendAsync(job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, true, 2);
     }
 
     @Test
@@ -76,9 +78,10 @@ class AnalysisJobLeaseReaperTest {
         AnalysisJob updated = store.findJobById(job.getId());
         assertThat(updated.getStatus()).isEqualTo(JobStatus.QUEUED);
         assertThat(updated.getExecutionVersion()).isEqualTo(2);
+        assertThat(updated.getDispatchGeneration()).isEqualTo(2);
         assertThat(updated.getRecoveryCount()).isEqualTo(2);
         verify(dispatcher, times(1))
-                .sendAsync(job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+                .sendAsync(job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false, 2);
     }
 
     @Test
@@ -98,7 +101,7 @@ class AnalysisJobLeaseReaperTest {
         assertThat(updated.getLeaseExpireAt()).isNull();
         assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
                 .isEqualTo(AnalysisStatus.PROOFREAD_FAILED);
-        verify(dispatcher, never()).sendAsync(any(), any(), any(), anyBoolean());
+        verify(dispatcher, never()).sendAsync(any(), any(), any(), anyBoolean(), anyInt());
     }
 
     @Test
@@ -121,8 +124,8 @@ class AnalysisJobLeaseReaperTest {
         assertThat(store.findJobById(healthyJob.getId()).getStatus()).isEqualTo(JobStatus.RUNNING);
         assertThat(store.findJobById(healthyJob.getId()).getExecutionVersion()).isEqualTo(1);
         assertThat(store.findJobById(deletedJob.getId()).getStatus()).isEqualTo(JobStatus.CANCELLED);
-        verify(dispatcher, never()).sendAsync(eq(healthyJob.getId()), any(), any(), anyBoolean());
-        verify(dispatcher, never()).sendAsync(eq(deletedJob.getId()), any(), any(), anyBoolean());
+        verify(dispatcher, never()).sendAsync(eq(healthyJob.getId()), any(), any(), anyBoolean(), anyInt());
+        verify(dispatcher, never()).sendAsync(eq(deletedJob.getId()), any(), any(), anyBoolean(), anyInt());
     }
 
     private InterviewRecord saveInterview(AnalysisStatus status) {

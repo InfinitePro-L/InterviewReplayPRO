@@ -5,6 +5,7 @@ import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.config.AnalysisRecoveryProperties;
+import com.interviewreplay.entity.AnalysisJob;
 import java.time.LocalDateTime;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
@@ -78,9 +79,12 @@ public class StageOneMqConsumer
         LocalDateTime leaseExpireAt = recoveryProperties.isLeaseEnabled()
                 ? now.plusSeconds(Math.max(1L, recoveryProperties.getLeaseDurationSeconds()))
                 : null;
-        Integer expectedVersion = store.claimQueuedJobWithLease(jobId, initialStage, now, leaseExpireAt);
+        int expectedGeneration = message.getDispatchGeneration() != null ? message.getDispatchGeneration() : 1;
+        Integer expectedVersion = store.claimQueuedJobWithLease(
+                jobId, expectedGeneration, initialStage, now, leaseExpireAt);
         if (expectedVersion == null) {
-            log.info("StageOneMqConsumer skipped jobId={} (already claimed or terminal)", jobId);
+            log.info("StageOneMqConsumer skipped jobId={} (gen={}, already claimed, stale generation, or terminal)",
+                    jobId, expectedGeneration);
             return;
         }
 
@@ -125,7 +129,10 @@ public class StageOneMqConsumer
         }
         boolean marked = store.markJobFailed(jobId, expectedVersion, reason, now);
         if (marked && interviewId != null) {
-            AnalysisStatus failedStatus = AnalysisDispatcher.failedStatusFor(jobType);
+            AnalysisJob latestJob = store.findJobById(jobId);
+            AnalysisStatus failedStatus = latestJob != null
+                    ? AnalysisDispatcher.resolveFailedStatus(latestJob)
+                    : AnalysisDispatcher.failedStatusFor(jobType);
             store.markInterviewFailedIfLatestJob(interviewId, jobId, failedStatus, reason);
         }
     }

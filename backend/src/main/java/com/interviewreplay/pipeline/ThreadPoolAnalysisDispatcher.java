@@ -227,6 +227,7 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
                 int versionSnapshot = record.getTranscriptVersion() != null ? record.getTranscriptVersion() : 0;
                 job.setInputTranscriptVersion(versionSnapshot);
             }
+            job.setDispatchGeneration(1);
             job.setCreatedAt(LocalDateTime.now());
             store.insertJob(job);
 

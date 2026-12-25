@@ -46,9 +46,8 @@ public class AnalysisDlqConsumer {
             return;
         }
         Long interviewId = job.getInterviewId();
-        JobType jobType = job.getJobType() != null ? job.getJobType() : message.getJobType();
-        boolean isSummaryJob = jobType == JobType.GENERATE_SUMMARY;
-        AnalysisStatus failedStatus = isSummaryJob ? null : resolveFailedStatus(job, jobType);
+        JobType fallbackJobType = job.getJobType() != null ? job.getJobType() : message.getJobType();
+        Integer msgGeneration = message.getDispatchGeneration();
         LocalDateTime now = LocalDateTime.now();
 
         transactionTemplate.executeWithoutResult(status -> {
@@ -57,34 +56,47 @@ public class AnalysisDlqConsumer {
                 log.info("DLQ cancelled jobId={} because interviewId={} is deleted", jobId, interviewId);
                 return;
             }
-            boolean markedJobFailed = store.markJobFailed(jobId, DLQ_EXHAUSTED_MESSAGE, now);
-            if (isSummaryJob) {
-                boolean updatedSummary = store.markSummaryFailedIfActiveJob(interviewId, jobId, DLQ_EXHAUSTED_MESSAGE);
-                log.error("ALERT: DLQ handled summary jobId={}, interviewId={}, markedJobFailed={}, updatedSummary={}",
-                        jobId, interviewId, markedJobFailed, updatedSummary);
+            if (msgGeneration == null) {
+                boolean promoted = store.promoteLegacyQueuedJobForRedelivery(jobId, now);
+                if (promoted) {
+                    log.warn("DLQ promoted legacy null-generation jobId={}, interviewId={} from gen=1 (SENT) "
+                            + "to gen=2 (PENDING) for compensator redelivery", jobId, interviewId);
+                } else {
+                    log.info("DLQ ignored legacy null-generation message for jobId={}, interviewId={} "
+                            + "(already running, promoted, pending, or terminal)", jobId, interviewId);
+                }
+                return;
+            }
+
+            boolean markedJobFailed = store.markQueuedJobFailedByGeneration(
+                    jobId, msgGeneration, DLQ_EXHAUSTED_MESSAGE, now);
+            if (!markedJobFailed) {
+                log.info("DLQ ignored stale or non-queued message for jobId={}, interviewId={}, msgGen={}",
+                        jobId, interviewId, msgGeneration);
+                return;
+            }
+
+            AnalysisJob latestJob = store.findJobById(jobId);
+            JobType effectiveJobType = (latestJob != null && latestJob.getJobType() != null)
+                    ? latestJob.getJobType()
+                    : fallbackJobType;
+            if (effectiveJobType == JobType.GENERATE_SUMMARY) {
+                boolean updatedSummary = store.markSummaryFailedIfActiveJob(
+                        interviewId, jobId, DLQ_EXHAUSTED_MESSAGE);
+                log.error("ALERT: DLQ handled summary jobId={}, interviewId={}, msgGen={}, updatedSummary={}",
+                        jobId, interviewId, msgGeneration, updatedSummary);
             } else {
+                AnalysisStatus failedStatus = latestJob != null
+                        ? AnalysisDispatcher.resolveFailedStatus(latestJob)
+                        : (effectiveJobType != null
+                                ? AnalysisDispatcher.failedStatusFor(effectiveJobType)
+                                : AnalysisStatus.TRANSCRIBE_FAILED);
                 boolean updatedInterview = store.markInterviewFailedIfLatestJob(
                         interviewId, jobId, failedStatus, DLQ_EXHAUSTED_MESSAGE);
-                log.error("ALERT: DLQ handled jobId={}, interviewId={}, markedJobFailed={}, updatedInterview={}",
-                        jobId, interviewId, markedJobFailed, updatedInterview);
+                log.error("ALERT: DLQ handled jobId={}, interviewId={}, msgGen={}, failedStatus={}, updatedInterview={}",
+                        jobId, interviewId, msgGeneration, failedStatus, updatedInterview);
             }
         });
-    }
-
-    private static AnalysisStatus resolveFailedStatus(AnalysisJob job, JobType jobType) {
-        if (job.getCurrentStage() != null) {
-            return switch (job.getCurrentStage()) {
-                case TRANSCODING, TRANSCRIBING -> AnalysisStatus.TRANSCRIBE_FAILED;
-                case PROOFREADING -> AnalysisStatus.PROOFREAD_FAILED;
-                case EXTRACTING -> AnalysisStatus.EXTRACT_FAILED;
-                case SUMMARIZING -> throw new IllegalStateException(
-                        "SUMMARIZING does not map to InterviewRecord.analysisStatus");
-            };
-        }
-        if (jobType != null) {
-            return AnalysisDispatcher.failedStatusFor(jobType);
-        }
-        return AnalysisStatus.TRANSCRIBE_FAILED;
     }
 
     @Component

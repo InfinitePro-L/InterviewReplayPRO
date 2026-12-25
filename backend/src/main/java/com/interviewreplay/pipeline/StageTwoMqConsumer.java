@@ -95,9 +95,12 @@ public class StageTwoMqConsumer
         LocalDateTime leaseExpireAt = recoveryProperties.isLeaseEnabled()
                 ? now.plusSeconds(Math.max(1L, recoveryProperties.getLeaseDurationSeconds()))
                 : null;
-        Integer expectedVersion = store.claimQueuedJobWithLease(jobId, targetStage, now, leaseExpireAt);
+        int expectedGeneration = message.getDispatchGeneration() != null ? message.getDispatchGeneration() : 1;
+        Integer expectedVersion = store.claimQueuedJobWithLease(
+                jobId, expectedGeneration, targetStage, now, leaseExpireAt);
         if (expectedVersion == null) {
-            log.info("StageTwoMqConsumer skipped jobId={} (already claimed or terminal)", jobId);
+            log.info("StageTwoMqConsumer skipped jobId={} (gen={}, already claimed, stale generation, or terminal)",
+                    jobId, expectedGeneration);
             return;
         }
 

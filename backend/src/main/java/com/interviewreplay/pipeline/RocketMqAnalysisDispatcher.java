@@ -150,7 +150,11 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
     @Override
     public void resumeAsrPolling(Long jobId, Long interviewId) {
         store.releaseRunningJobToQueued(jobId, null);
-        sendAsync(jobId, interviewId, JobType.TRANSCRIBE_AND_PROOFREAD, true);
+        AnalysisJob job = store.findJobById(jobId);
+        int generation = (job != null && job.getDispatchGeneration() != null)
+                ? job.getDispatchGeneration()
+                : 1;
+        sendAsync(jobId, interviewId, JobType.TRANSCRIBE_AND_PROOFREAD, true, generation);
     }
 
     @Override
@@ -159,7 +163,7 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
             throw new IllegalStateException(
                     "RocketMqAnalysisDispatcher must be invoked outside an active transaction");
         }
-        sendAsync(jobId, interviewId, JobType.GENERATE_SUMMARY, false);
+        sendAsync(jobId, interviewId, JobType.GENERATE_SUMMARY, false, 1);
     }
 
     private Long dispatchInternal(
@@ -212,6 +216,7 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
             }
             job.setMqSendStatus(MqSendStatus.PENDING);
             job.setMqSendRetryCount(0);
+            job.setDispatchGeneration(1);
             job.setCreatedAt(LocalDateTime.now());
             store.insertJob(job);
 
@@ -219,13 +224,24 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
         });
 
         // Standalone transaction has committed and returned its JDBC connection to HikariCP.
-        sendAsync(jobId, interviewId, jobType, false);
+        sendAsync(jobId, interviewId, jobType, false, 1);
         return jobId;
     }
 
     public void sendAsync(Long jobId, Long interviewId, JobType jobType, boolean resumeAsrPolling) {
+        sendAsync(jobId, interviewId, jobType, resumeAsrPolling, 1);
+    }
+
+    public void sendAsync(
+            Long jobId,
+            Long interviewId,
+            JobType jobType,
+            boolean resumeAsrPolling,
+            int dispatchGeneration) {
+        int effectiveGeneration = Math.max(1, dispatchGeneration);
         String topic = resolveTopic(jobType);
-        AnalysisJobMessage payload = new AnalysisJobMessage(jobId, interviewId, jobType, resumeAsrPolling);
+        AnalysisJobMessage payload = new AnalysisJobMessage(
+                jobId, interviewId, jobType, resumeAsrPolling, effectiveGeneration);
         Message<AnalysisJobMessage> message = MessageBuilder.withPayload(payload)
                 .setHeader(RocketMQHeaders.KEYS, String.valueOf(jobId))
                 .build();
@@ -236,21 +252,22 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
                 public void onSuccess(SendResult sendResult) {
                     String msgId = sendResult != null ? sendResult.getMsgId() : null;
                     try {
-                        store.markJobMqSent(jobId, msgId, LocalDateTime.now());
+                        store.markJobMqSent(jobId, effectiveGeneration, msgId, LocalDateTime.now());
                     } catch (Exception ex) {
-                        log.warn("Failed to mark jobId={} as SENT (msgId={}): {}", jobId, msgId, ex.getMessage());
+                        log.warn("Failed to mark jobId={} (gen={}) as SENT (msgId={}): {}",
+                                jobId, effectiveGeneration, msgId, ex.getMessage());
                     }
                 }
 
                 @Override
                 public void onException(Throwable e) {
-                    log.warn("RocketMQ asyncSend callback failed for jobId={}, topic={}: {}",
-                            jobId, topic, e != null ? e.getMessage() : "unknown");
+                    log.warn("RocketMQ asyncSend callback failed for jobId={}, gen={}, topic={}: {}",
+                            jobId, effectiveGeneration, topic, e != null ? e.getMessage() : "unknown");
                 }
             });
         } catch (Exception ex) {
-            log.warn("RocketMQ asyncSend threw synchronously for jobId={}, topic={}: {}",
-                    jobId, topic, ex.getMessage());
+            log.warn("RocketMQ asyncSend threw synchronously for jobId={}, gen={}, topic={}: {}",
+                    jobId, effectiveGeneration, topic, ex.getMessage());
         }
     }
 

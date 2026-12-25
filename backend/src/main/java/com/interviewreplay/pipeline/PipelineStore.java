@@ -80,6 +80,15 @@ public interface PipelineStore {
 
     Integer claimQueuedJobWithLease(Long jobId, JobStage stage, LocalDateTime startedAt, LocalDateTime leaseExpireAt);
 
+    default Integer claimQueuedJobWithLease(
+            Long jobId,
+            int expectedDispatchGeneration,
+            JobStage fallbackStage,
+            LocalDateTime startedAt,
+            LocalDateTime leaseExpireAt) {
+        return claimQueuedJobWithLease(jobId, fallbackStage, startedAt, leaseExpireAt);
+    }
+
     boolean renewJobLease(Long jobId, int expectedVersion, LocalDateTime newLeaseExpireAt);
 
     List<AnalysisJob> findExpiredRunningJobs(LocalDateTime cutoff, int limit);
@@ -89,6 +98,15 @@ public interface PipelineStore {
             int expectedVersion,
             LocalDateTime cutoff,
             LocalDateTime reclaimedAt);
+
+    default boolean reclaimExpiredRunningJob(
+            Long jobId,
+            int expectedVersion,
+            int expectedDispatchGeneration,
+            LocalDateTime cutoff,
+            LocalDateTime reclaimedAt) {
+        return reclaimExpiredRunningJob(jobId, expectedVersion, cutoff, reclaimedAt);
+    }
 
     boolean markExpiredJobRecoveryExhausted(
             Long jobId,
@@ -103,9 +121,37 @@ public interface PipelineStore {
 
     boolean markJobMqSent(Long jobId, String msgId, LocalDateTime sentAt);
 
+    default boolean markJobMqSent(Long jobId, int dispatchGeneration, String msgId, LocalDateTime sentAt) {
+        return markJobMqSent(jobId, msgId, sentAt);
+    }
+
     boolean recordJobMqSendAttempt(Long jobId, LocalDateTime attemptedAt);
 
+    default boolean recordJobMqSendAttempt(Long jobId, int dispatchGeneration, LocalDateTime attemptedAt) {
+        return recordJobMqSendAttempt(jobId, attemptedAt);
+    }
+
     boolean markJobMqSendFailed(Long jobId, String errorMessage, LocalDateTime failedAt);
+
+    default boolean markJobMqSendFailed(
+            Long jobId,
+            int dispatchGeneration,
+            String errorMessage,
+            LocalDateTime failedAt) {
+        return markJobMqSendFailed(jobId, errorMessage, failedAt);
+    }
+
+    default boolean markQueuedJobFailedByGeneration(
+            Long jobId,
+            int expectedDispatchGeneration,
+            String errorMessage,
+            LocalDateTime finishedAt) {
+        return markJobFailed(jobId, errorMessage, finishedAt);
+    }
+
+    default boolean promoteLegacyQueuedJobForRedelivery(Long jobId, LocalDateTime promotedAt) {
+        return false;
+    }
 
     List<AnalysisJob> findPendingMqJobsCreatedBefore(LocalDateTime cutoff, int limit);
 

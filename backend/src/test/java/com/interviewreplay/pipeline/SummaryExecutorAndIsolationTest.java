@@ -185,11 +185,14 @@ class SummaryExecutorAndIsolationTest {
 
     @Test
     void dlqLeaseReaperCompensatorRecoveryAndQueueRejectionNeverTouchMainAnalysisStatus() {
-        // 1. DLQ
+        // 1. DLQ (stale generation ignored; matching generation marks summary FAILED without touching main status)
         InterviewRecord r1 = seedInterview(AnalysisStatus.COMPLETED, 1);
         AnalysisJob j1 = seedSummaryJob(r1.getId(), 1, existingSummaryContent("old1"));
         AnalysisDlqConsumer dlq = new AnalysisDlqConsumer(store, txManager);
-        dlq.handleDeadLetter(new AnalysisJobMessage(j1.getId(), r1.getId(), JobType.GENERATE_SUMMARY, false));
+        j1.setDispatchGeneration(2);
+        dlq.handleDeadLetter(new AnalysisJobMessage(j1.getId(), r1.getId(), JobType.GENERATE_SUMMARY, false, 1));
+        assertThat(store.findSummaryByInterviewId(r1.getId()).getStatus()).isEqualTo(SummaryStatus.GENERATING);
+        dlq.handleDeadLetter(new AnalysisJobMessage(j1.getId(), r1.getId(), JobType.GENERATE_SUMMARY, false, 2));
         assertThat(store.findInterviewById(r1.getId()).getAnalysisStatus()).isEqualTo(AnalysisStatus.COMPLETED);
         assertThat(store.findSummaryByInterviewId(r1.getId()).getStatus()).isEqualTo(SummaryStatus.FAILED);
         assertThat(store.findSummaryByInterviewId(r1.getId()).getActiveJobId()).isNull();

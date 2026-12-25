@@ -20,7 +20,9 @@ import com.interviewreplay.common.MqSendStatus;
 import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
+import java.time.LocalDateTime;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
@@ -175,6 +177,42 @@ class RocketMqAnalysisDispatcherTest {
                 .isEqualTo(AnalysisStatus.EXTRACTING);
         verify(rocketMQTemplate, times(1))
                 .asyncSend(eq("test-stage2-topic"), any(Message.class), any(SendCallback.class));
+    }
+
+    @Test
+    void c02LateGenerationOneCallbackDoesNotMarkGenerationTwoPendingAsSent() {
+        InterviewRecord record = saveInterview(AnalysisStatus.PENDING, "audio/raw.mp3");
+        AtomicReference<SendCallback> capturedGen1Callback = new AtomicReference<>();
+        AtomicReference<AnalysisJobMessage> capturedPayload = new AtomicReference<>();
+
+        doAnswer(inv -> {
+            Message<?> msg = inv.getArgument(1);
+            capturedPayload.set((AnalysisJobMessage) msg.getPayload());
+            capturedGen1Callback.set(inv.getArgument(2));
+            return null;
+        }).when(rocketMQTemplate).asyncSend(eq("test-stage1-topic"), any(Message.class), any(SendCallback.class));
+
+        Long jobId = dispatcher.dispatchTranscribeAndProofread(record.getId());
+        assertThat(capturedPayload.get().getDispatchGeneration()).isEqualTo(1);
+        assertThat(store.findJobById(jobId).getDispatchGeneration()).isEqualTo(1);
+
+        // Job claimed in gen-1, crashes, and LeaseReaper reclaims to gen-2 with mq_send_status=PENDING.
+        LocalDateTime t0 = LocalDateTime.now();
+        Integer v1 = store.claimQueuedJobWithLease(jobId, 1, null, t0, t0.plusSeconds(5));
+        assertThat(v1).isEqualTo(1);
+        assertThat(store.reclaimExpiredRunningJob(jobId, v1, 1, t0.plusSeconds(10), t0.plusSeconds(10))).isTrue();
+        assertThat(store.findJobById(jobId).getDispatchGeneration()).isEqualTo(2);
+        assertThat(store.findJobById(jobId).getMqSendStatus()).isEqualTo(MqSendStatus.PENDING);
+
+        // Delayed gen-1 asyncSend onSuccess arrives AFTER gen-2 reclaim -> must NOT overwrite gen-2 PENDING!
+        SendResult lateGen1Result = new SendResult();
+        lateGen1Result.setMsgId("LATE-GEN1-MSG");
+        capturedGen1Callback.get().onSuccess(lateGen1Result);
+
+        AnalysisJob afterLateCallback = store.findJobById(jobId);
+        assertThat(afterLateCallback.getDispatchGeneration()).isEqualTo(2);
+        assertThat(afterLateCallback.getMqSendStatus()).isEqualTo(MqSendStatus.PENDING);
+        assertThat(afterLateCallback.getMqMsgId()).isNull();
     }
 
     private InterviewRecord saveInterview(AnalysisStatus status, String audioKey) {

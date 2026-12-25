@@ -3,6 +3,7 @@ package com.interviewreplay.pipeline;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -96,9 +97,10 @@ class AnalysisRecoveryRunnerTest {
         AnalysisJob reclaimed = store.findJobById(expiredJob.getId());
         assertThat(reclaimed.getStatus()).isEqualTo(JobStatus.QUEUED);
         assertThat(reclaimed.getExecutionVersion()).isEqualTo(2);
+        assertThat(reclaimed.getDispatchGeneration()).isEqualTo(2);
         assertThat(reclaimed.getRecoveryCount()).isEqualTo(1);
         verify(mqDispatcher, times(1))
-                .sendAsync(expiredJob.getId(), expiredRunningRec.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false);
+                .sendAsync(expiredJob.getId(), expiredRunningRec.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false, 2);
     }
 
     @Test
@@ -115,7 +117,7 @@ class AnalysisRecoveryRunnerTest {
         assertThat(store.findJobById(queuedJob.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
         assertThat(store.findInterviewById(queuedRec.getId()).getAnalysisStatus())
                 .isEqualTo(AnalysisStatus.TRANSCRIBE_FAILED);
-        verify(mqDispatcher, never()).sendAsync(any(), any(), any(), anyBoolean());
+        verify(mqDispatcher, never()).sendAsync(any(), any(), any(), anyBoolean(), anyInt());
     }
 
     @Test

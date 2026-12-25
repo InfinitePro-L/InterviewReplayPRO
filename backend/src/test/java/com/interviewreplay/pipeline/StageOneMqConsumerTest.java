@@ -555,6 +555,75 @@ class StageOneMqConsumerTest {
                 .isEqualTo(AnalysisStatus.READY_FOR_EXTRACT);
     }
 
+    @Test
+    void c04LegacyNullGenerationMessageNeverClaimsGenerationTwoJob() throws Exception {
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/gen2.mp3");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+        job.setDispatchGeneration(2);
+        stubSuccessfulStageOne();
+
+        // Legacy V2 message (dispatchGeneration == null -> normalized to 1) must NOT claim gen-2 job.
+        consumer.onMessage(new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false));
+
+        verify(storageService, never()).downloadToTempFile(anyString(), anyString());
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.QUEUED);
+
+        // Gen-2 message claims and completes cleanly.
+        consumer.onMessage(new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false, 2));
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+    }
+
+    @Test
+    void c05ProofreadingRetryPreservesStageAndStartedAtAndEventuallySetsProofreadFailed() throws Exception {
+        InterviewRecord record = saveInterview(AnalysisStatus.PROOFREADING, "audio/proof.mp3");
+        record.setNormalizedAudioKey("interviews/1/normalized/proof.mp3");
+        record.setTranscriptVersion(1);
+        com.interviewreplay.entity.TranscriptSegment seg = new com.interviewreplay.entity.TranscriptSegment();
+        seg.setSeqId(1);
+        seg.setStartMs(0L);
+        seg.setEndMs(1000L);
+        seg.setRawSpeakerId("0");
+        seg.setSpeakerId("0");
+        seg.setRawText("hello");
+        seg.setEditedText("hello");
+        seg.setEditSource(com.interviewreplay.common.EditSource.RAW);
+        seg.setStatus(com.interviewreplay.common.SegmentStatus.ACTIVE);
+        store.seedSegments(record.getId(), List.of(seg));
+
+        LocalDateTime originalStartedAt = LocalDateTime.of(2026, 12, 10, 9, 0, 0);
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+        job.setCurrentStage(JobStage.PROOFREADING);
+        job.setStartedAt(originalStartedAt);
+        job.setMqSendStatus(MqSendStatus.PENDING);
+
+        when(llmClient.proofreadTranscript(any()))
+                .thenThrow(new org.springframework.web.client.ResourceAccessException("503 retryable"))
+                .thenThrow(new IllegalStateException("fatal proofread parse error"));
+
+        AnalysisJobMessage msg = new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false, 1);
+
+        // Attempt 1: retryable error releases to QUEUED; stage PROOFREADING, startedAt preserved, mqSendStatus=SENT.
+        assertThatThrownBy(() -> consumer.onMessage(msg))
+                .isInstanceOf(RetryablePipelineException.class);
+        AnalysisJob afterAttempt1 = store.findJobById(job.getId());
+        assertThat(afterAttempt1.getStatus()).isEqualTo(JobStatus.QUEUED);
+        assertThat(afterAttempt1.getCurrentStage()).isEqualTo(JobStage.PROOFREADING);
+        assertThat(afterAttempt1.getStartedAt()).isEqualTo(originalStartedAt);
+        assertThat(afterAttempt1.getMqSendStatus()).isEqualTo(MqSendStatus.SENT);
+
+        // Attempt 2: re-claimed without regressing stage -> non-retryable failure sets PROOFREAD_FAILED!
+        consumer.onMessage(msg);
+        AnalysisJob afterAttempt2 = store.findJobById(job.getId());
+        assertThat(afterAttempt2.getStatus()).isEqualTo(JobStatus.FAILED);
+        assertThat(afterAttempt2.getCurrentStage()).isEqualTo(JobStage.PROOFREADING);
+        assertThat(afterAttempt2.getStartedAt()).isEqualTo(originalStartedAt);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.PROOFREAD_FAILED);
+    }
+
     private void stubSuccessfulStageOne() throws IOException {
         Path downloaded = Files.createTempFile("stage1-ok-dl-", ".mp3");
         Path normalized = Files.createTempFile("stage1-ok-norm-", ".mp3");

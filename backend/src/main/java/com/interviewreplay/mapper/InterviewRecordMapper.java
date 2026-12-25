@@ -36,4 +36,15 @@ public interface InterviewRecordMapper extends BaseMapper<InterviewRecord> {
                 .eq(InterviewRecord::getDeleted, false)
                 .last("FOR UPDATE"));
     }
+
+    /**
+     * Locking read (SELECT ... FOR UPDATE) on an interview_record row regardless of deleted flag.
+     * Used as the global parent-first lock entry point in failure cascades so concurrent deletion
+     * is observed accurately without AB-BA deadlocks.
+     */
+    default InterviewRecord selectByIdForUpdate(Long id) {
+        return selectOne(Wrappers.<InterviewRecord>lambdaQuery()
+                .eq(InterviewRecord::getId, id)
+                .last("FOR UPDATE"));
+    }
 }

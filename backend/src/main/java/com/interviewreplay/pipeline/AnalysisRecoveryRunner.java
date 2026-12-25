@@ -290,35 +290,33 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
 
         if (job.getJobType() == JobType.GENERATE_SUMMARY) {
             transactionTemplate.executeWithoutResult(status -> {
-                store.markJobFailed(jobId, RESTART_INTERRUPTED_MESSAGE, LocalDateTime.now());
-                store.markSummaryFailedIfActiveJob(interviewId, jobId, RESTART_INTERRUPTED_MESSAGE);
+                // Global parent-first lock order: interview_record -> analysis_job -> interview_summary.
+                InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+                if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
+                    store.markJobCancelled(jobId, LocalDateTime.now());
+                    return;
+                }
+                if (store.markJobFailed(jobId, RESTART_INTERRUPTED_MESSAGE, LocalDateTime.now())) {
+                    store.markSummaryFailedIfActiveJob(interviewId, jobId, RESTART_INTERRUPTED_MESSAGE);
+                }
             });
             log.info("Recovery marked interrupted summary jobId={} as FAILED for interviewId={}", jobId, interviewId);
             return;
         }
 
-        AnalysisStatus failedStatus = resolveFailedStatus(job);
+        AnalysisStatus failedStatus = AnalysisDispatcher.resolveFailedStatus(job);
         transactionTemplate.executeWithoutResult(status -> {
-            store.markJobFailed(jobId, RESTART_INTERRUPTED_MESSAGE, LocalDateTime.now());
-            store.updateInterviewStatusIfNotDeleted(interviewId, failedStatus, RESTART_INTERRUPTED_MESSAGE, false);
+            // Global parent-first lock order: interview_record -> analysis_job.
+            InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+            if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
+                store.markJobCancelled(jobId, LocalDateTime.now());
+                return;
+            }
+            if (store.markJobFailed(jobId, RESTART_INTERRUPTED_MESSAGE, LocalDateTime.now())) {
+                store.updateInterviewStatusIfNotDeleted(interviewId, failedStatus, RESTART_INTERRUPTED_MESSAGE, false);
+            }
         });
         log.info("Recovery marked interrupted jobId={} as FAILED and interviewId={} as {}",
                 jobId, interviewId, failedStatus);
-    }
-
-    private static AnalysisStatus resolveFailedStatus(AnalysisJob job) {
-        if (job.getCurrentStage() != null) {
-            return switch (job.getCurrentStage()) {
-                case TRANSCODING, TRANSCRIBING -> AnalysisStatus.TRANSCRIBE_FAILED;
-                case PROOFREADING -> AnalysisStatus.PROOFREAD_FAILED;
-                case EXTRACTING -> AnalysisStatus.EXTRACT_FAILED;
-                case SUMMARIZING -> throw new IllegalStateException(
-                        "SUMMARIZING does not map to InterviewRecord.analysisStatus");
-            };
-        }
-        if (job.getJobType() != null) {
-            return AnalysisDispatcher.failedStatusFor(job.getJobType());
-        }
-        return AnalysisStatus.TRANSCRIBE_FAILED;
     }
 }

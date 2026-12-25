@@ -3,6 +3,7 @@ package com.interviewreplay.pipeline;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.InterviewRecord;
 import java.time.LocalDateTime;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
@@ -51,7 +52,9 @@ public class AnalysisDlqConsumer {
         LocalDateTime now = LocalDateTime.now();
 
         transactionTemplate.executeWithoutResult(status -> {
-            if (store.isInterviewDeleted(interviewId)) {
+            // Global parent-first lock order: interview_record -> analysis_job / interview_summary.
+            InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+            if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
                 store.markJobCancelled(jobId, now);
                 log.info("DLQ cancelled jobId={} because interviewId={} is deleted", jobId, interviewId);
                 return;

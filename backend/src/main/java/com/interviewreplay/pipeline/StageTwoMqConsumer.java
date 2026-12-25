@@ -5,6 +5,7 @@ import com.interviewreplay.common.JobType;
 import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.config.AnalysisRecoveryProperties;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.InterviewRecord;
 import java.time.LocalDateTime;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
@@ -15,6 +16,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Stage 2 RocketMQ consumer (EXTRACT_QA).
@@ -38,12 +41,13 @@ public class StageTwoMqConsumer
     private final SummaryExecutor summaryExecutor;
     private final AnalysisMqProperties mqProperties;
     private final AnalysisRecoveryProperties recoveryProperties;
+    private final TransactionTemplate transactionTemplate;
 
     public StageTwoMqConsumer(
             PipelineStore store,
             StageTwoExecutor stageTwoExecutor,
             AnalysisMqProperties mqProperties) {
-        this(store, stageTwoExecutor, null, mqProperties, new AnalysisRecoveryProperties());
+        this(store, stageTwoExecutor, null, mqProperties, new AnalysisRecoveryProperties(), null);
     }
 
     public StageTwoMqConsumer(
@@ -51,7 +55,16 @@ public class StageTwoMqConsumer
             StageTwoExecutor stageTwoExecutor,
             AnalysisMqProperties mqProperties,
             AnalysisRecoveryProperties recoveryProperties) {
-        this(store, stageTwoExecutor, null, mqProperties, recoveryProperties);
+        this(store, stageTwoExecutor, null, mqProperties, recoveryProperties, null);
+    }
+
+    public StageTwoMqConsumer(
+            PipelineStore store,
+            StageTwoExecutor stageTwoExecutor,
+            SummaryExecutor summaryExecutor,
+            AnalysisMqProperties mqProperties,
+            AnalysisRecoveryProperties recoveryProperties) {
+        this(store, stageTwoExecutor, summaryExecutor, mqProperties, recoveryProperties, null);
     }
 
     @Autowired
@@ -60,12 +73,14 @@ public class StageTwoMqConsumer
             StageTwoExecutor stageTwoExecutor,
             SummaryExecutor summaryExecutor,
             AnalysisMqProperties mqProperties,
-            AnalysisRecoveryProperties recoveryProperties) {
+            AnalysisRecoveryProperties recoveryProperties,
+            PlatformTransactionManager transactionManager) {
         this.store = store;
         this.stageTwoExecutor = stageTwoExecutor;
         this.summaryExecutor = summaryExecutor;
         this.mqProperties = mqProperties;
         this.recoveryProperties = recoveryProperties != null ? recoveryProperties : new AnalysisRecoveryProperties();
+        this.transactionTemplate = transactionManager != null ? new TransactionTemplate(transactionManager) : null;
     }
 
     @Override
@@ -141,18 +156,35 @@ public class StageTwoMqConsumer
         log.warn("StageTwoMqConsumer non-retryable error on jobId={}, jobType={}, version={}: {}",
                 jobId, jobType, expectedVersion, reason);
         LocalDateTime now = LocalDateTime.now();
-        if (interviewId != null && store.isInterviewDeleted(interviewId)) {
-            store.markJobCancelled(jobId, now);
-            return;
+        Long effectiveInterviewId = interviewId;
+        if (effectiveInterviewId == null) {
+            AnalysisJob existing = store.findJobById(jobId);
+            effectiveInterviewId = existing != null ? existing.getInterviewId() : null;
         }
-        boolean marked = store.markJobFailed(jobId, expectedVersion, reason, now);
-        if (marked && interviewId != null) {
-            if (jobType == JobType.GENERATE_SUMMARY) {
-                store.markSummaryFailedIfActiveJob(interviewId, jobId, reason);
-            } else {
-                store.markInterviewFailedIfLatestJob(
-                        interviewId, jobId, AnalysisDispatcher.failedStatusFor(JobType.EXTRACT_QA), reason);
+        final Long targetInterviewId = effectiveInterviewId;
+        Runnable cascade = () -> {
+            if (targetInterviewId != null) {
+                // Global parent-first lock order: interview_record -> analysis_job / interview_summary.
+                InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(targetInterviewId);
+                if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
+                    store.markJobCancelled(jobId, now);
+                    return;
+                }
             }
+            boolean marked = store.markJobFailed(jobId, expectedVersion, reason, now);
+            if (marked && targetInterviewId != null) {
+                if (jobType == JobType.GENERATE_SUMMARY) {
+                    store.markSummaryFailedIfActiveJob(targetInterviewId, jobId, reason);
+                } else {
+                    store.markInterviewFailedIfLatestJob(
+                            targetInterviewId, jobId, AnalysisDispatcher.failedStatusFor(JobType.EXTRACT_QA), reason);
+                }
+            }
+        };
+        if (transactionTemplate != null) {
+            transactionTemplate.executeWithoutResult(status -> cascade.run());
+        } else {
+            cascade.run();
         }
     }
 }

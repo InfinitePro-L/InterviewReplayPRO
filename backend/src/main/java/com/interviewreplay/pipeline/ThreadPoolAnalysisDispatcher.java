@@ -287,23 +287,29 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
                 jobId, interviewId, jobType, ex.getMessage());
         if (jobType == JobType.GENERATE_SUMMARY) {
             requiresNewTransactionTemplate.executeWithoutResult(status -> {
-                if (store.isInterviewDeleted(interviewId)) {
+                // Global parent-first lock order: interview_record -> analysis_job -> interview_summary.
+                InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+                if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
                     store.markJobCancelled(jobId, LocalDateTime.now());
                     return;
                 }
-                store.markJobFailed(jobId, QUEUE_FULL_MESSAGE, LocalDateTime.now());
-                store.markSummaryFailedIfActiveJob(interviewId, jobId, QUEUE_FULL_MESSAGE);
+                if (store.markJobFailed(jobId, QUEUE_FULL_MESSAGE, LocalDateTime.now())) {
+                    store.markSummaryFailedIfActiveJob(interviewId, jobId, QUEUE_FULL_MESSAGE);
+                }
             });
             return;
         }
         AnalysisStatus failedStatus = failedStatusFor(jobType);
         requiresNewTransactionTemplate.executeWithoutResult(status -> {
-            if (store.isInterviewDeleted(interviewId)) {
+            // Global parent-first lock order: interview_record -> analysis_job.
+            InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+            if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
                 store.markJobCancelled(jobId, LocalDateTime.now());
                 return;
             }
-            store.markJobFailed(jobId, QUEUE_FULL_MESSAGE, LocalDateTime.now());
-            store.updateInterviewStatusIfNotDeleted(interviewId, failedStatus, QUEUE_FULL_MESSAGE, false);
+            if (store.markJobFailed(jobId, QUEUE_FULL_MESSAGE, LocalDateTime.now())) {
+                store.updateInterviewStatusIfNotDeleted(interviewId, failedStatus, QUEUE_FULL_MESSAGE, false);
+            }
         });
     }
 

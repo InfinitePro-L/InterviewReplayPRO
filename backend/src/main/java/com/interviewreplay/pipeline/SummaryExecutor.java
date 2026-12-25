@@ -184,8 +184,9 @@ public class SummaryExecutor {
                     : DeepSeekLlmClient.SUMMARY_PROMPT_VERSION;
 
             CommitOutcome outcome = transactionTemplate.execute(status -> {
-                InterviewRecord latestRecord = store.findActiveInterview(interviewId);
-                if (latestRecord == null) {
+                // Global parent-first lock order: interview_record -> analysis_job -> interview_summary.
+                InterviewRecord latestRecord = store.lockInterviewByIdForUpdate(interviewId);
+                if (latestRecord == null || Boolean.TRUE.equals(latestRecord.getDeleted())) {
                     store.markJobCancelled(jobId, LocalDateTime.now());
                     return CommitOutcome.DELETED;
                 }
@@ -407,7 +408,12 @@ public class SummaryExecutor {
             boolean hasExistingContent,
             String reason) {
         transactionTemplate.executeWithoutResult(status -> {
+            // Global parent-first lock order: interview_record -> analysis_job -> interview_summary.
+            InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
             store.markJobCancelled(jobId, LocalDateTime.now());
+            if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
+                return;
+            }
             SummaryStatus restoreStatus = hasExistingContent ? SummaryStatus.READY : SummaryStatus.NOT_GENERATED;
             store.abortSummaryGenerationIfActiveJob(interviewId, jobId, restoreStatus);
         });
@@ -422,7 +428,9 @@ public class SummaryExecutor {
         String message = sanitizeErrorMessage(ex);
         log.warn("SummaryExecutor failed: interviewId={}, jobId={}, reason={}", interviewId, jobId, message);
         transactionTemplate.executeWithoutResult(status -> {
-            if (store.isInterviewDeleted(interviewId)) {
+            // Global parent-first lock order: interview_record -> analysis_job -> interview_summary.
+            InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+            if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
                 store.markJobCancelled(jobId, LocalDateTime.now());
                 return;
             }

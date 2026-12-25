@@ -5,6 +5,7 @@ import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.config.AnalysisRecoveryProperties;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.InterviewRecord;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.slf4j.Logger;
@@ -91,9 +92,11 @@ public class AnalysisJobLeaseReaper {
                 if (recoveryCount >= maxAttempts) {
                     PipelineStateMachine.assertTransition(JobStatus.RUNNING, JobStatus.FAILED);
                     boolean isSummaryJob = job.getJobType() == JobType.GENERATE_SUMMARY;
-                    AnalysisStatus failedStatus = isSummaryJob ? null : AnalysisDispatcher.resolveFailedStatus(job);
+                    AnalysisStatus[] resolvedStatusHolder = new AnalysisStatus[1];
                     boolean marked = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
-                        if (store.isInterviewDeleted(interviewId)) {
+                        // Global parent-first lock order: interview_record -> analysis_job / interview_summary.
+                        InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+                        if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
                             store.markJobCancelled(jobId, cutoff);
                             return false;
                         }
@@ -105,6 +108,10 @@ public class AnalysisJobLeaseReaper {
                         if (isSummaryJob) {
                             store.markSummaryFailedIfActiveJob(interviewId, jobId, RECOVERY_EXHAUSTED_MESSAGE);
                         } else {
+                            AnalysisJob latestJob = store.findJobById(jobId);
+                            AnalysisStatus failedStatus = AnalysisDispatcher.resolveFailedStatus(
+                                    latestJob != null ? latestJob : job);
+                            resolvedStatusHolder[0] = failedStatus;
                             store.markInterviewFailedIfLatestJob(
                                     interviewId, jobId, failedStatus, RECOVERY_EXHAUSTED_MESSAGE);
                         }
@@ -114,7 +121,7 @@ public class AnalysisJobLeaseReaper {
                         log.error("ALERT: LeaseReaper marked recovery-exhausted jobId={}, interviewId={}, "
                                         + "jobType={}, recoveryCount={}/{} as FAILED ({})",
                                 jobId, interviewId, job.getJobType(), recoveryCount, maxAttempts,
-                                isSummaryJob ? "SUMMARY_FAILED" : failedStatus);
+                                isSummaryJob ? "SUMMARY_FAILED" : resolvedStatusHolder[0]);
                         handled++;
                     }
                     continue;

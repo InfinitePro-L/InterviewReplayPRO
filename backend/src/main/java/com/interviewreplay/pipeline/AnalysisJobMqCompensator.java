@@ -5,6 +5,7 @@ import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.InterviewRecord;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.slf4j.Logger;
@@ -97,7 +98,9 @@ public class AnalysisJobMqCompensator {
         Long interviewId = job.getInterviewId();
         boolean isSummaryJob = job.getJobType() == JobType.GENERATE_SUMMARY;
         transactionTemplate.executeWithoutResult(status -> {
-            if (store.isInterviewDeleted(interviewId)) {
+            // Global parent-first lock order: interview_record -> analysis_job / interview_summary.
+            InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+            if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
                 store.markJobCancelled(jobId, now);
                 return;
             }

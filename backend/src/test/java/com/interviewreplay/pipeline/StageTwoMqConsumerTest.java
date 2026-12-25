@@ -127,6 +127,49 @@ class StageTwoMqConsumerTest {
         assertThat(store.findInterviewById(record.getId()).getAnalysisStatus()).isEqualTo(AnalysisStatus.COMPLETED);
     }
 
+    @Test
+    void markNonRetryableFailureLocksParentInsideTransactionAtomically() {
+        InterviewRecord record = saveInterviewWithTranscript(AnalysisStatus.EXTRACTING);
+        AnalysisJob job = insertJob(record.getId(), JobStatus.QUEUED);
+        StageTwoExecutor failingExecutor = mock(StageTwoExecutor.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("fatal stage2 consumer error"))
+                .when(failingExecutor).executeExtractQa(job.getId(), true, 1);
+
+        java.util.concurrent.atomic.AtomicBoolean txCommitted = new java.util.concurrent.atomic.AtomicBoolean(false);
+        PlatformTransactionManager trackingTx = new org.springframework.transaction.support.AbstractPlatformTransactionManager() {
+            @Override
+            protected Object doGetTransaction() {
+                return new Object();
+            }
+
+            @Override
+            protected void doBegin(Object transaction, org.springframework.transaction.TransactionDefinition definition) {
+            }
+
+            @Override
+            protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status) {
+                txCommitted.set(true);
+            }
+
+            @Override
+            protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus status) {
+            }
+        };
+
+        StageTwoMqConsumer txConsumer = new StageTwoMqConsumer(
+                store, failingExecutor, null, new AnalysisMqProperties(),
+                new com.interviewreplay.config.AnalysisRecoveryProperties(), trackingTx);
+        long locksBefore = store.getLockInterviewByIdCalls();
+
+        txConsumer.onMessage(new AnalysisJobMessage(job.getId(), record.getId(), JobType.EXTRACT_QA, false, 1));
+
+        assertThat(txCommitted.get()).isTrue();
+        assertThat(store.getLockInterviewByIdCalls()).isGreaterThan(locksBefore);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.EXTRACT_FAILED);
+    }
+
     private InterviewRecord saveInterviewWithTranscript(AnalysisStatus status) {
         InterviewRecord record = new InterviewRecord();
         record.setCompany("Stage2Co");

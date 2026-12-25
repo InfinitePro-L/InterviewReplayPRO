@@ -321,6 +321,136 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
     }
 
     @Test
+    void c06ConcurrentDeleteAndFailureCascadesHaveZeroDeadlocksAndConsistentStateInRealMySql() throws Exception {
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL C-06 test");
+
+        InterviewCleanupService cleanupService = new InterviewCleanupService(
+                interviewRecordMapper,
+                analysisJobMapper,
+                transcriptSegmentMapper,
+                interviewQaMapper,
+                Mockito.mock(AudioStorageService.class));
+        AnalysisDlqConsumer dlqConsumer = new AnalysisDlqConsumer(store, transactionManager);
+
+        com.interviewreplay.config.AnalysisMqProperties mqProps = new com.interviewreplay.config.AnalysisMqProperties();
+        mqProps.setCompensateDelaySeconds(0);
+        mqProps.setCompensateMaxRetries(1);
+        mqProps.setCompensateBatchSize(50);
+        RocketMqAnalysisDispatcher mockDispatcher = Mockito.mock(RocketMqAnalysisDispatcher.class);
+        AnalysisJobMqCompensator compensator = new AnalysisJobMqCompensator(
+                store, mockDispatcher, mqProps, transactionManager);
+
+        com.interviewreplay.config.AnalysisRecoveryProperties recoveryProps =
+                new com.interviewreplay.config.AnalysisRecoveryProperties();
+        recoveryProps.setLeaseEnabled(true);
+        recoveryProps.setMaxRecoveryAttempts(1);
+        recoveryProps.setReaperBatchSize(50);
+        AnalysisJobLeaseReaper reaper = new AnalysisJobLeaseReaper(
+                store, mockDispatcher, recoveryProps, transactionManager);
+
+        StageOneExecutor failingStageOne = Mockito.mock(StageOneExecutor.class);
+        Mockito.doThrow(new IllegalStateException("fatal media error"))
+                .when(failingStageOne).executeTranscribeAndProofread(Mockito.anyLong(), Mockito.eq(true), Mockito.any());
+        StageOneMqConsumer stageOneConsumer = new StageOneMqConsumer(
+                store, failingStageOne, mqProps, recoveryProps, transactionManager);
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        List<Long> allInterviewIds = new ArrayList<>();
+        List<Long> allJobIds = new ArrayList<>();
+        try {
+            int roundsPerMode = 5;
+            for (int mode = 0; mode < 4; mode++) {
+                final int currentMode = mode;
+                for (int round = 0; round < roundsPerMode; round++) {
+                    AnalysisStatus initialStatus = currentMode == 2
+                            ? AnalysisStatus.PROOFREADING
+                            : AnalysisStatus.TRANSCODING;
+                    AnalysisStatus expectedFailedStatus = currentMode == 2
+                            ? AnalysisStatus.PROOFREAD_FAILED
+                            : AnalysisStatus.TRANSCRIBE_FAILED;
+                    Long iid = insertTestInterview(initialStatus);
+                    allInterviewIds.add(iid);
+
+                    LocalDateTime now = LocalDateTime.now();
+                    AnalysisJob job = new AnalysisJob();
+                    job.setInterviewId(iid);
+                    job.setJobType(JobType.TRANSCRIBE_AND_PROOFREAD);
+                    job.setDispatchGeneration(1);
+                    job.setCreatedAt(now.minusMinutes(5));
+                    if (currentMode == 0) {
+                        job.setStatus(JobStatus.QUEUED);
+                        job.setCurrentStage(JobStage.TRANSCODING);
+                        job.setMqSendStatus(MqSendStatus.SENT);
+                        job.setMqSendRetryCount(0);
+                    } else if (currentMode == 1) {
+                        job.setStatus(JobStatus.QUEUED);
+                        job.setCurrentStage(JobStage.TRANSCODING);
+                        job.setMqSendStatus(MqSendStatus.PENDING);
+                        job.setMqSendRetryCount(1);
+                    } else if (currentMode == 2) {
+                        job.setStatus(JobStatus.RUNNING);
+                        job.setCurrentStage(JobStage.PROOFREADING);
+                        job.setExecutionVersion(2);
+                        job.setRecoveryCount(1);
+                        job.setLeaseExpireAt(now.minusMinutes(2));
+                        job.setMqSendStatus(MqSendStatus.SENT);
+                        job.setMqSendRetryCount(0);
+                    } else {
+                        job.setStatus(JobStatus.QUEUED);
+                        job.setCurrentStage(JobStage.TRANSCODING);
+                        job.setMqSendStatus(MqSendStatus.SENT);
+                        job.setMqSendRetryCount(0);
+                    }
+                    store.insertJob(job);
+                    Long jid = job.getId();
+                    allJobIds.add(jid);
+
+                    CountDownLatch ready = new CountDownLatch(2);
+                    CountDownLatch start = new CountDownLatch(1);
+                    Future<?> deleteFuture = pool.submit(() -> {
+                        ready.countDown();
+                        awaitOrFail(start, "c06-delete");
+                        transactionTemplate.execute(status -> cleanupService.markDeletedAndCancelJobs(iid));
+                    });
+                    Future<?> cascadeFuture = pool.submit(() -> {
+                        ready.countDown();
+                        awaitOrFail(start, "c06-cascade");
+                        if (currentMode == 0) {
+                            dlqConsumer.handleDeadLetter(new AnalysisJobMessage(
+                                    jid, iid, JobType.TRANSCRIBE_AND_PROOFREAD, false, 1));
+                        } else if (currentMode == 1) {
+                            compensator.compensatePendingJobs(now);
+                        } else if (currentMode == 2) {
+                            reaper.reapExpiredJobs(now);
+                        } else {
+                            stageOneConsumer.onMessage(new AnalysisJobMessage(
+                                    jid, iid, JobType.TRANSCRIBE_AND_PROOFREAD, false, 1));
+                        }
+                    });
+
+                    assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+                    start.countDown();
+                    deleteFuture.get(10, TimeUnit.SECONDS);
+                    cascadeFuture.get(10, TimeUnit.SECONDS);
+
+                    InterviewRecord finalRecord = store.findInterviewById(iid);
+                    AnalysisJob finalJob = store.findJobById(jid);
+                    assertThat(finalRecord.getDeleted()).isTrue();
+                    assertThat(finalJob.getStatus()).isIn(JobStatus.CANCELLED, JobStatus.FAILED);
+                    if (finalJob.getStatus() == JobStatus.CANCELLED) {
+                        assertThat(finalRecord.getAnalysisStatus()).isEqualTo(initialStatus);
+                    } else {
+                        assertThat(finalRecord.getAnalysisStatus()).isEqualTo(expectedFailedStatus);
+                    }
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+            cleanupAll(allInterviewIds, allJobIds);
+        }
+    }
+
+    @Test
     void mqSendStatusTransitionsAndPendingScanWorkInRealMySql() {
         Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL MQ store test");
 

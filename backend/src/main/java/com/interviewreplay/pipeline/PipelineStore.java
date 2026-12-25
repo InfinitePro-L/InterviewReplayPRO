@@ -27,6 +27,14 @@ public interface PipelineStore {
      */
     InterviewRecord lockActiveInterviewForUpdate(Long interviewId);
 
+    /**
+     * Locks the interview_record row FOR UPDATE regardless of deleted flag within the caller's
+     * active transaction, enforcing global parent-first lock ordering (interview_record -> child).
+     */
+    default InterviewRecord lockInterviewByIdForUpdate(Long interviewId) {
+        return findInterviewById(interviewId);
+    }
+
     InterviewRecord findInterviewById(Long interviewId);
 
     boolean isInterviewDeleted(Long interviewId);

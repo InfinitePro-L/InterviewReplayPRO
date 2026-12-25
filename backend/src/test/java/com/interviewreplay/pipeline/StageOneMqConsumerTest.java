@@ -624,6 +624,49 @@ class StageOneMqConsumerTest {
                 .isEqualTo(AnalysisStatus.PROOFREAD_FAILED);
     }
 
+    @Test
+    void markNonRetryableFailureLocksParentInsideTransactionAtomically() {
+        InterviewRecord record = saveInterview(AnalysisStatus.TRANSCODING, "audio/raw.mp3");
+        AnalysisJob job = insertJob(record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, JobStatus.QUEUED);
+        StageOneExecutor failingExecutor = mock(StageOneExecutor.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("fatal consumer error"))
+                .when(failingExecutor).executeTranscribeAndProofread(job.getId(), true, 1);
+
+        AtomicBoolean txCommitted = new AtomicBoolean(false);
+        PlatformTransactionManager trackingTx = new AbstractPlatformTransactionManager() {
+            @Override
+            protected Object doGetTransaction() {
+                return new Object();
+            }
+
+            @Override
+            protected void doBegin(Object transaction, TransactionDefinition definition) {
+            }
+
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+                txCommitted.set(true);
+            }
+
+            @Override
+            protected void doRollback(DefaultTransactionStatus status) {
+            }
+        };
+
+        StageOneMqConsumer txConsumer = new StageOneMqConsumer(
+                store, failingExecutor, mqProperties, new com.interviewreplay.config.AnalysisRecoveryProperties(), trackingTx);
+        long locksBefore = store.getLockInterviewByIdCalls();
+
+        txConsumer.onMessage(new AnalysisJobMessage(
+                job.getId(), record.getId(), JobType.TRANSCRIBE_AND_PROOFREAD, false, 1));
+
+        assertThat(txCommitted.get()).isTrue();
+        assertThat(store.getLockInterviewByIdCalls()).isGreaterThan(locksBefore);
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.FAILED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.TRANSCRIBE_FAILED);
+    }
+
     private void stubSuccessfulStageOne() throws IOException {
         Path downloaded = Files.createTempFile("stage1-ok-dl-", ".mp3");
         Path normalized = Files.createTempFile("stage1-ok-norm-", ".mp3");

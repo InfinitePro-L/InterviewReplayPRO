@@ -6,6 +6,7 @@ import com.interviewreplay.common.JobType;
 import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.config.AnalysisRecoveryProperties;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.InterviewRecord;
 import java.time.LocalDateTime;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
@@ -16,6 +17,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Stage 1 RocketMQ consumer (TRANSCRIBE_AND_PROOFREAD and PROOFREAD_ONLY).
@@ -37,12 +40,21 @@ public class StageOneMqConsumer
     private final StageOneExecutor stageOneExecutor;
     private final AnalysisMqProperties mqProperties;
     private final AnalysisRecoveryProperties recoveryProperties;
+    private final TransactionTemplate transactionTemplate;
 
     public StageOneMqConsumer(
             PipelineStore store,
             StageOneExecutor stageOneExecutor,
             AnalysisMqProperties mqProperties) {
-        this(store, stageOneExecutor, mqProperties, new AnalysisRecoveryProperties());
+        this(store, stageOneExecutor, mqProperties, new AnalysisRecoveryProperties(), null);
+    }
+
+    public StageOneMqConsumer(
+            PipelineStore store,
+            StageOneExecutor stageOneExecutor,
+            AnalysisMqProperties mqProperties,
+            AnalysisRecoveryProperties recoveryProperties) {
+        this(store, stageOneExecutor, mqProperties, recoveryProperties, null);
     }
 
     @Autowired
@@ -50,11 +62,13 @@ public class StageOneMqConsumer
             PipelineStore store,
             StageOneExecutor stageOneExecutor,
             AnalysisMqProperties mqProperties,
-            AnalysisRecoveryProperties recoveryProperties) {
+            AnalysisRecoveryProperties recoveryProperties,
+            PlatformTransactionManager transactionManager) {
         this.store = store;
         this.stageOneExecutor = stageOneExecutor;
         this.mqProperties = mqProperties;
         this.recoveryProperties = recoveryProperties != null ? recoveryProperties : new AnalysisRecoveryProperties();
+        this.transactionTemplate = transactionManager != null ? new TransactionTemplate(transactionManager) : null;
     }
 
     @Override
@@ -123,17 +137,34 @@ public class StageOneMqConsumer
                 : ex.getClass().getSimpleName();
         log.warn("StageOneMqConsumer non-retryable error on jobId={}, version={}: {}", jobId, expectedVersion, reason);
         LocalDateTime now = LocalDateTime.now();
-        if (interviewId != null && store.isInterviewDeleted(interviewId)) {
-            store.markJobCancelled(jobId, now);
-            return;
+        Long effectiveInterviewId = interviewId;
+        if (effectiveInterviewId == null) {
+            AnalysisJob existing = store.findJobById(jobId);
+            effectiveInterviewId = existing != null ? existing.getInterviewId() : null;
         }
-        boolean marked = store.markJobFailed(jobId, expectedVersion, reason, now);
-        if (marked && interviewId != null) {
-            AnalysisJob latestJob = store.findJobById(jobId);
-            AnalysisStatus failedStatus = latestJob != null
-                    ? AnalysisDispatcher.resolveFailedStatus(latestJob)
-                    : AnalysisDispatcher.failedStatusFor(jobType);
-            store.markInterviewFailedIfLatestJob(interviewId, jobId, failedStatus, reason);
+        final Long targetInterviewId = effectiveInterviewId;
+        Runnable cascade = () -> {
+            if (targetInterviewId != null) {
+                // Global parent-first lock order: interview_record -> analysis_job.
+                InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(targetInterviewId);
+                if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
+                    store.markJobCancelled(jobId, now);
+                    return;
+                }
+            }
+            boolean marked = store.markJobFailed(jobId, expectedVersion, reason, now);
+            if (marked && targetInterviewId != null) {
+                AnalysisJob latestJob = store.findJobById(jobId);
+                AnalysisStatus failedStatus = latestJob != null
+                        ? AnalysisDispatcher.resolveFailedStatus(latestJob)
+                        : AnalysisDispatcher.failedStatusFor(jobType);
+                store.markInterviewFailedIfLatestJob(targetInterviewId, jobId, failedStatus, reason);
+            }
+        };
+        if (transactionTemplate != null) {
+            transactionTemplate.executeWithoutResult(status -> cascade.run());
+        } else {
+            cascade.run();
         }
     }
 

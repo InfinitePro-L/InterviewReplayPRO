@@ -93,7 +93,11 @@ public class TranscriptService {
 
     @Transactional
     public TranscriptSaved saveTranscript(Long interviewId, SaveTranscriptRequest request) {
-        InterviewRecord record = interviewService.requireActiveInterview(interviewId);
+        // Global parent-first lock order: interview_record -> transcript_segment.
+        InterviewRecord record = interviewRecordMapper.selectActiveByIdForUpdate(interviewId);
+        if (record == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
 
         int currentVersion = record.getTranscriptVersion() == null ? 0 : record.getTranscriptVersion();
         Integer qaSourceVersion = record.getQaSourceVersion();

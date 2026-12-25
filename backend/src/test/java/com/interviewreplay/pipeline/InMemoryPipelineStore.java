@@ -38,6 +38,7 @@ final class InMemoryPipelineStore implements PipelineStore {
     private final AtomicLong qaIdSeq = new AtomicLong(1);
     private final AtomicLong summaryIdSeq = new AtomicLong(1);
     private final AtomicLong lockActiveInterviewCalls = new AtomicLong(0);
+    private final AtomicLong lockInterviewByIdCalls = new AtomicLong(0);
 
     private final Map<Long, InterviewRecord> interviews = new ConcurrentHashMap<>();
     private final Map<Long, AnalysisJob> jobs = new ConcurrentHashMap<>();
@@ -145,8 +146,18 @@ final class InMemoryPipelineStore implements PipelineStore {
         return findActiveInterview(interviewId);
     }
 
+    @Override
+    public synchronized InterviewRecord lockInterviewByIdForUpdate(Long interviewId) {
+        lockInterviewByIdCalls.incrementAndGet();
+        return interviews.get(interviewId);
+    }
+
     long getLockActiveInterviewCalls() {
         return lockActiveInterviewCalls.get();
+    }
+
+    long getLockInterviewByIdCalls() {
+        return lockInterviewByIdCalls.get();
     }
 
     @Override

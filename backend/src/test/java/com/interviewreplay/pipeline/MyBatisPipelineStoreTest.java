@@ -285,6 +285,25 @@ class MyBatisPipelineStoreTest {
     }
 
     @Test
+    void lockInterviewByIdForUpdateLocksParentWithoutDeletedFilter() {
+        InterviewRecord deleted = new InterviewRecord();
+        deleted.setId(56L);
+        deleted.setDeleted(true);
+        when(interviewRecordMapper.selectByIdForUpdate(56L)).thenCallRealMethod();
+        when(interviewRecordMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(deleted);
+
+        InterviewRecord locked = store.lockInterviewByIdForUpdate(56L);
+
+        assertThat(locked).isSameAs(deleted);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<InterviewRecord>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(interviewRecordMapper).selectOne(captor.capture());
+        assertThat(captor.getValue().getCustomSqlSegment()).contains("FOR UPDATE");
+        assertThat(captor.getValue().getSqlSegment()).doesNotContain("deleted");
+    }
+
+    @Test
     void atomicallyReplaceQasRejectsWhenInterviewStatusIsNotExtracting() {
         when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(0);
 

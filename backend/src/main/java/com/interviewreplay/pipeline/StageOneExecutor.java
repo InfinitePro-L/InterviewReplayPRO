@@ -971,7 +971,9 @@ public class StageOneExecutor {
         log.warn("StageOneExecutor failed: interviewId={}, jobId={}, stage={}, reason={}",
                 interviewId, jobId, stage, message);
         transactionTemplate.executeWithoutResult(status -> {
-            if (store.isInterviewDeleted(interviewId)) {
+            // Global parent-first lock order: interview_record -> analysis_job.
+            InterviewRecord lockedInterview = store.lockInterviewByIdForUpdate(interviewId);
+            if (lockedInterview == null || Boolean.TRUE.equals(lockedInterview.getDeleted())) {
                 store.markJobCancelled(jobId, LocalDateTime.now());
                 return;
             }

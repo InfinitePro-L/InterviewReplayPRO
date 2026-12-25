@@ -131,6 +131,11 @@ public class MyBatisPipelineStore implements PipelineStore {
     }
 
     @Override
+    public InterviewRecord lockInterviewByIdForUpdate(Long interviewId) {
+        return interviewRecordMapper.selectByIdForUpdate(interviewId);
+    }
+
+    @Override
     public InterviewRecord findInterviewById(Long interviewId) {
         return interviewRecordMapper.selectById(interviewId);
     }

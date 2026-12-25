@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -80,7 +82,7 @@ class TranscriptServiceTest {
     void saveTranscriptWithNoEffectiveChangeDoesNotIncrementVersionOrTouchSegments() {
         Map<String, String> existingMapping = Map.of("0", "面试官", "1", "候选人");
         InterviewRecord record = activeRecord(1L, 2, 2, existingMapping);
-        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(record);
 
         TranscriptSegment seg = segment(10L, 1L, 1, "0", "原文本", EditSource.AI);
         when(transcriptSegmentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(seg));
@@ -99,9 +101,9 @@ class TranscriptServiceTest {
     }
 
     @Test
-    void saveTranscriptUpdatesChangedSegmentsToManualAndIncrementsVersion() {
+    void saveTranscriptLocksParentRecordBeforeUpdatingSegmentsAndIncrementsVersion() {
         InterviewRecord record = activeRecord(1L, 1, 1, Map.of("0", "面试官"));
-        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(record);
 
         TranscriptSegment seg1 = segment(10L, 1L, 1, "0", "Redis 缓存", EditSource.AI);
         TranscriptSegment seg2 = segment(11L, 1L, 2, "1", "未改动的句子", EditSource.RAW);
@@ -121,14 +123,28 @@ class TranscriptServiceTest {
         assertThat(saved.qaSourceVersion()).isEqualTo(1);
         assertThat(saved.transcriptStale()).isTrue();
         assertThat(saved.updatedCount()).isEqualTo(1);
-        verify(transcriptSegmentMapper, times(1)).update(isNull(), any(LambdaUpdateWrapper.class));
-        verify(interviewRecordMapper, times(1)).update(isNull(), any(LambdaUpdateWrapper.class));
+        InOrder order = inOrder(interviewRecordMapper, transcriptSegmentMapper);
+        order.verify(interviewRecordMapper).selectActiveByIdForUpdate(1L);
+        order.verify(transcriptSegmentMapper, times(1)).update(isNull(), any(LambdaUpdateWrapper.class));
+        order.verify(interviewRecordMapper, times(1)).update(isNull(), any(LambdaUpdateWrapper.class));
+    }
+
+    @Test
+    void saveTranscriptThrowsNotFoundWhenParentRecordDeleted() {
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(null);
+
+        assertThatThrownBy(() -> transcriptService.saveTranscript(
+                1L, new SaveTranscriptRequest(Map.of("0", "面试官"), List.of())))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+        verify(transcriptSegmentMapper, never()).selectList(any(LambdaQueryWrapper.class));
     }
 
     @Test
     void saveTranscriptWithOnlySpeakerMappingChangeIncrementsVersion() {
         InterviewRecord record = activeRecord(1L, 1, null, Map.of("0", "说话人0"));
-        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(record);
         when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
 
         TranscriptSaved saved = transcriptService.saveTranscript(
@@ -143,7 +159,7 @@ class TranscriptServiceTest {
     @Test
     void saveTranscriptRejectsUnknownSeqId() {
         InterviewRecord record = activeRecord(1L, 1, 1, Map.of());
-        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(record);
         when(transcriptSegmentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
 
         assertThatThrownBy(() -> transcriptService.saveTranscript(
@@ -163,6 +179,7 @@ class TranscriptServiceTest {
         seg2.setStartMs(5000L);
         seg2.setEndMs(10000L);
 
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(record);
         when(interviewService.requireActiveInterview(1L)).thenReturn(record);
         when(transcriptSegmentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(seg1, seg2));
         when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
@@ -193,7 +210,7 @@ class TranscriptServiceTest {
     void saveTranscriptRejectsMergingIntoDeletedOrSelf() {
         InterviewRecord record = activeRecord(1L, 1, 1, Map.of());
         TranscriptSegment seg1 = segment(10L, 1L, 1, "0", "句1", EditSource.RAW);
-        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+        when(interviewRecordMapper.selectActiveByIdForUpdate(1L)).thenReturn(record);
         when(transcriptSegmentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(seg1));
 
         assertThatThrownBy(() -> transcriptService.saveTranscript(

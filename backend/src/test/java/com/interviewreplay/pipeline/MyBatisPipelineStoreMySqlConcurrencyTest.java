@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
@@ -21,15 +22,20 @@ import com.interviewreplay.common.SegmentStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.InterviewSummary;
 import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.entity.dto.CreateQaRequest;
+import com.interviewreplay.entity.dto.GenerateSummaryRequest;
+import com.interviewreplay.entity.dto.GenerateSummaryResponse;
 import com.interviewreplay.entity.dto.UpdateQaRequest;
 import com.interviewreplay.integration.storage.AudioStorageService;
 import com.interviewreplay.mapper.AnalysisJobMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
+import com.interviewreplay.mapper.InterviewSummaryMapper;
 import com.interviewreplay.mapper.TranscriptSegmentMapper;
 import com.interviewreplay.service.InterviewCleanupService;
+import com.interviewreplay.service.SummaryService;
 import com.interviewreplay.service.InterviewService;
 import com.interviewreplay.service.QaService;
 import com.zaxxer.hikari.HikariConfig;
@@ -78,6 +84,7 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
     private static AnalysisJobMapper analysisJobMapper;
     private static TranscriptSegmentMapper transcriptSegmentMapper;
     private static InterviewQaMapper interviewQaMapper;
+    private static InterviewSummaryMapper interviewSummaryMapper;
     private static DataSourceTransactionManager transactionManager;
     private static TransactionTemplate transactionTemplate;
     private static MyBatisPipelineStore store;
@@ -123,6 +130,7 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
         configuration.addMapper(AnalysisJobMapper.class);
         configuration.addMapper(TranscriptSegmentMapper.class);
         configuration.addMapper(InterviewQaMapper.class);
+        configuration.addMapper(InterviewSummaryMapper.class);
         factoryBean.setConfiguration(configuration);
 
         SqlSessionFactory sqlSessionFactory = factoryBean.getObject();
@@ -131,11 +139,12 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
         analysisJobMapper = sqlSessionTemplate.getMapper(AnalysisJobMapper.class);
         transcriptSegmentMapper = sqlSessionTemplate.getMapper(TranscriptSegmentMapper.class);
         interviewQaMapper = sqlSessionTemplate.getMapper(InterviewQaMapper.class);
+        interviewSummaryMapper = sqlSessionTemplate.getMapper(InterviewSummaryMapper.class);
         transactionManager = new DataSourceTransactionManager(dataSource);
         transactionTemplate = new TransactionTemplate(transactionManager);
         store = new MyBatisPipelineStore(
                 interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper,
-                null, null, transactionManager);
+                interviewSummaryMapper, null, transactionManager);
     }
 
     @AfterAll
@@ -1048,6 +1057,131 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
                         throw ex.getTargetException();
                     }
                 });
+    }
+
+    @Test
+    void concurrentSummaryGenerationAndInterviewDeleteSerializesUnderParentLockWithoutOrphansInRealMySql()
+            throws Exception {
+        // C-09: SummaryService.generateSummary serializes initialization under interview_record FOR UPDATE;
+        // concurrent generateSummary callers and concurrent deleteInterview never deadlock or leave orphan rows.
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL C-09 test");
+
+        List<Long> interviewIds = new ArrayList<>();
+        List<Long> jobIds = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(6);
+        try {
+            // Case 1: 4 concurrent generateSummary callers on a fresh interview with no summary row yet
+            Long iid1 = insertTestInterview(AnalysisStatus.READY_FOR_EXTRACT);
+            interviewIds.add(iid1);
+            interviewRecordMapper.update(null, new LambdaUpdateWrapper<InterviewRecord>()
+                    .eq(InterviewRecord::getId, iid1)
+                    .set(InterviewRecord::getTranscriptVersion, 1));
+            transcriptSegmentMapper.insert(buildSegment(iid1, 1, "项目亮点与难点"));
+
+            AtomicInteger dispatchedCount = new AtomicInteger(0);
+            AnalysisDispatcher mockDispatcher = Mockito.mock(AnalysisDispatcher.class);
+            Mockito.doAnswer(inv -> {
+                dispatchedCount.incrementAndGet();
+                return null;
+            }).when(mockDispatcher).dispatchSummaryJob(Mockito.anyLong(), Mockito.anyLong());
+
+            SummaryService summaryService = new SummaryService(store, mockDispatcher, transactionManager);
+            List<GenerateSummaryResponse> responses = new CopyOnWriteArrayList<>();
+
+            runConcurrentTransactions(pool, 4, idx -> {
+                GenerateSummaryResponse resp = summaryService.generateSummary(
+                        iid1, new GenerateSummaryRequest(false, false, null));
+                responses.add(resp);
+            });
+
+            assertThat(responses).hasSize(4);
+            assertThat(dispatchedCount.get()).isEqualTo(1);
+            long freshCount = responses.stream().filter(r -> !r.alreadyRunning()).count();
+            long runningCount = responses.stream().filter(GenerateSummaryResponse::alreadyRunning).count();
+            assertThat(freshCount).isEqualTo(1);
+            assertThat(runningCount).isEqualTo(3);
+
+            List<AnalysisJob> jobs1 = analysisJobMapper.selectList(
+                    new LambdaQueryWrapper<AnalysisJob>().eq(AnalysisJob::getInterviewId, iid1));
+            assertThat(jobs1).hasSize(1);
+            jobs1.forEach(j -> jobIds.add(j.getId()));
+            assertThat(interviewSummaryMapper.selectOne(
+                    new LambdaQueryWrapper<InterviewSummary>().eq(InterviewSummary::getInterviewId, iid1)))
+                    .isNotNull();
+
+            // Case 2: deleteInterview holds parent lock while generateSummary arrives -> generateSummary gets NOT_FOUND,
+            // zero orphan interview_summary and zero orphan analysis_job rows.
+            Long iid2 = insertTestInterview(AnalysisStatus.READY_FOR_EXTRACT);
+            interviewIds.add(iid2);
+            interviewRecordMapper.update(null, new LambdaUpdateWrapper<InterviewRecord>()
+                    .eq(InterviewRecord::getId, iid2)
+                    .set(InterviewRecord::getTranscriptVersion, 1));
+            transcriptSegmentMapper.insert(buildSegment(iid2, 1, "并发删档测试"));
+
+            InterviewCleanupService cleanupService = new InterviewCleanupService(
+                    interviewRecordMapper,
+                    analysisJobMapper,
+                    transcriptSegmentMapper,
+                    interviewQaMapper,
+                    interviewSummaryMapper,
+                    Mockito.mock(AudioStorageService.class));
+
+            CountDownLatch deleteLocked = new CountDownLatch(1);
+            CountDownLatch releaseDelete = new CountDownLatch(1);
+            CountDownLatch summaryEnteredLock = new CountDownLatch(1);
+            MyBatisPipelineStore signaledStore = new MyBatisPipelineStore(
+                    wrapRecordMapperBeforeLockRead(interviewRecordMapper, summaryEnteredLock),
+                    analysisJobMapper,
+                    transcriptSegmentMapper,
+                    interviewQaMapper,
+                    interviewSummaryMapper,
+                    null,
+                    transactionManager);
+            SummaryService signaledSummaryService = new SummaryService(signaledStore, mockDispatcher, transactionManager);
+
+            Future<?> deleteFuture = pool.submit(() -> {
+                InterviewRecord deleted = transactionTemplate.execute(status -> {
+                    InterviewRecord rec = cleanupService.markDeletedAndCancelJobs(iid2);
+                    deleteLocked.countDown();
+                    awaitOrFail(releaseDelete, "releaseDelete-c09");
+                    return rec;
+                });
+                cleanupService.cleanupDeletedInterview(deleted);
+            });
+
+            assertThat(deleteLocked.await(5, TimeUnit.SECONDS)).isTrue();
+            AtomicReference<Throwable> summaryErr = new AtomicReference<>();
+            Future<?> summaryFuture = pool.submit(() -> {
+                try {
+                    signaledSummaryService.generateSummary(iid2, new GenerateSummaryRequest(false, false, null));
+                } catch (Throwable ex) {
+                    summaryErr.set(ex);
+                }
+            });
+
+            assertThat(summaryEnteredLock.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(150);
+            releaseDelete.countDown();
+            deleteFuture.get(10, TimeUnit.SECONDS);
+            summaryFuture.get(10, TimeUnit.SECONDS);
+
+            assertThat(summaryErr.get())
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.NOT_FOUND);
+            assertThat(interviewSummaryMapper.selectOne(
+                    new LambdaQueryWrapper<InterviewSummary>().eq(InterviewSummary::getInterviewId, iid2)))
+                    .isNull();
+            assertThat(analysisJobMapper.selectList(
+                    new LambdaQueryWrapper<AnalysisJob>().eq(AnalysisJob::getInterviewId, iid2))).isEmpty();
+        } finally {
+            pool.shutdownNow();
+            for (Long iid : interviewIds) {
+                interviewSummaryMapper.delete(
+                        new LambdaQueryWrapper<InterviewSummary>().eq(InterviewSummary::getInterviewId, iid));
+            }
+            cleanupAll(interviewIds, jobIds);
+        }
     }
 
     private static InterviewRecordMapper wrapRecordMapperBeforeLockRead(

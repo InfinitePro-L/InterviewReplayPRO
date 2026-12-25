@@ -77,12 +77,10 @@ public class SummaryService {
                 ? request
                 : new GenerateSummaryRequest(false, false, null);
 
-        // Pre-ensure row exists in autocommit before starting the FOR UPDATE transaction
-        // so concurrent callers never hit InnoDB INSERT IGNORE S-lock -> X-lock upgrade deadlocks.
-        store.ensureSummaryRowExists(interviewId);
-
         DispatchPlan plan = transactionTemplate.execute(txStatus -> {
-            InterviewRecord record = requireActiveInterview(interviewId);
+            // Global parent-first lock order: lock active interview_record FOR UPDATE before
+            // initializing or locking interview_summary to serialize concurrent generation/edits/deletes.
+            InterviewRecord record = requireLockedActiveInterview(interviewId);
             int transcriptVersion = record.getTranscriptVersion() != null ? record.getTranscriptVersion() : 0;
             if (transcriptVersion < 1
                     || record.getAnalysisStatus() == null
@@ -170,7 +168,8 @@ public class SummaryService {
             throw new BusinessException(ErrorCode.INVALID_ARGUMENT, "缺少摘要版本号 expectedSummaryVersion");
         }
         return transactionTemplate.execute(txStatus -> {
-            InterviewRecord record = requireActiveInterview(interviewId);
+            // Global parent-first lock order: lock active interview_record FOR UPDATE before summary row.
+            InterviewRecord record = requireLockedActiveInterview(interviewId);
             InterviewSummary summary = store.lockOrInitSummary(interviewId);
             if (summary == null || summary.getContentJson() == null) {
                 throw new BusinessException(ErrorCode.INVALID_STATE, "尚未生成智能摘要，无法编辑");
@@ -288,6 +287,14 @@ public class SummaryService {
 
     private InterviewRecord requireActiveInterview(Long interviewId) {
         InterviewRecord record = store.findActiveInterview(interviewId);
+        if (record == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        return record;
+    }
+
+    private InterviewRecord requireLockedActiveInterview(Long interviewId) {
+        InterviewRecord record = store.lockActiveInterviewForUpdate(interviewId);
         if (record == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }

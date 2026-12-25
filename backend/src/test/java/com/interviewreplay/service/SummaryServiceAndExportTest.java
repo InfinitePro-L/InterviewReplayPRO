@@ -80,6 +80,17 @@ class SummaryServiceAndExportTest {
     }
 
     @Test
+    void generateSummaryAndUpdateSummaryLockParentRowWithoutPreCreatingOutsideTransaction() {
+        InterviewRecord record = seedReadyInterview(2);
+        store.callLog.clear();
+
+        summaryService.generateSummary(record.getId(), new GenerateSummaryRequest(false, false, null));
+
+        assertThat(store.callLog).doesNotContain("ensureSummaryRowExists");
+        assertThat(store.callLog).containsExactly("lockActiveInterviewForUpdate", "lockOrInitSummary");
+    }
+
+    @Test
     void getSummaryReturnsNotGeneratedWhenAbsentAndDerivesStaleFlag() {
         InterviewRecord record = seedReadyInterview(2);
 
@@ -341,6 +352,12 @@ class SummaryServiceAndExportTest {
         final Map<Long, AnalysisJob> jobs = new ConcurrentHashMap<>();
         final Map<Long, InterviewSummary> summaries = new ConcurrentHashMap<>();
         final AtomicLong jobSeq = new AtomicLong(100);
+        final List<String> callLog = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public void ensureSummaryRowExists(Long interviewId) {
+            callLog.add("ensureSummaryRowExists");
+        }
 
         @Override
         public InterviewRecord findActiveInterview(Long interviewId) {
@@ -350,6 +367,7 @@ class SummaryServiceAndExportTest {
 
         @Override
         public InterviewRecord lockActiveInterviewForUpdate(Long interviewId) {
+            callLog.add("lockActiveInterviewForUpdate");
             return findActiveInterview(interviewId);
         }
 
@@ -381,6 +399,7 @@ class SummaryServiceAndExportTest {
 
         @Override
         public InterviewSummary lockOrInitSummary(Long interviewId) {
+            callLog.add("lockOrInitSummary");
             return summaries.computeIfAbsent(interviewId, id -> {
                 InterviewSummary s = new InterviewSummary();
                 s.setId(id);

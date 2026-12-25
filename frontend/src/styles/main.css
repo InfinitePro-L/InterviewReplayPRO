@@ -2,6 +2,18 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  :where(button:not(.el-button)) {
+    border-width: 0;
+    border-style: solid;
+    border-color: transparent;
+    background-color: transparent;
+    font: inherit;
+    color: inherit;
+    padding: 0;
+  }
+}
+
 :root {
   /* Warm Paper Studio Surfaces */
   --bg-recessed: #efece5;

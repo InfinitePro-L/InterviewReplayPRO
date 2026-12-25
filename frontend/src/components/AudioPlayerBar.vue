@@ -175,6 +175,9 @@ const loadedDurationMs = ref(0)
 let pendingSeekSec: number | null = null
 let pendingAutoPlay = false
 let consecutiveErrorCount = 0
+let lastProgressBaselineMs = 0
+let audioRequestSeq = 0
+let unmounted = false
 
 const effectiveDurationMs = computed(() => {
   if (loadedDurationMs.value > 0) return loadedDurationMs.value
@@ -200,34 +203,69 @@ function isUrlExpiringSoon(): boolean {
   return Date.now() >= expiresAtMs.value - 30_000
 }
 
+function resetAudioState() {
+  audioRequestSeq += 1
+  renewing.value = false
+  consecutiveErrorCount = 0
+  lastProgressBaselineMs = 0
+  pendingSeekSec = null
+  pendingAutoPlay = false
+  isPlaying.value = false
+  audioUrl.value = null
+  expiresAtMs.value = 0
+  currentMs.value = 0
+  loadedDurationMs.value = 0
+  const audio = audioRef.value
+  if (audio) {
+    audio.pause()
+    audio.removeAttribute('src')
+  }
+}
+
 async function ensureFreshAudioUrl(targetSec?: number, autoPlay = false): Promise<boolean> {
-  if (!props.hasAudio) return false
+  if (unmounted || !props.hasAudio) return false
   if (!isUrlExpiringSoon() && audioRef.value?.src) {
     return true
   }
   if (renewing.value) return false
 
+  const reqSeq = ++audioRequestSeq
+  const targetInterviewId = props.interviewId
   renewing.value = true
   try {
-    const res = await interviewApi.getAudioUrl(props.interviewId)
+    const res = await interviewApi.getAudioUrl(targetInterviewId)
+    if (
+      unmounted ||
+      reqSeq !== audioRequestSeq ||
+      !props.hasAudio ||
+      props.interviewId !== targetInterviewId
+    ) {
+      return false
+    }
     audioUrl.value = res.url
     const parsed = Date.parse(res.expiresAt)
     expiresAtMs.value = Number.isNaN(parsed) ? Date.now() + 29 * 60 * 1000 : parsed
 
     const audio = audioRef.value
     if (audio) {
-      pendingSeekSec = targetSec ?? currentMs.value / 1000
+      const nextTargetSec = targetSec ?? currentMs.value / 1000
+      pendingSeekSec = nextTargetSec
       pendingAutoPlay = autoPlay
+      lastProgressBaselineMs = Math.round(nextTargetSec * 1000)
       audio.src = res.url
       audio.load()
     }
-    consecutiveErrorCount = 0
     return true
   } catch (err) {
+    if (unmounted || reqSeq !== audioRequestSeq) {
+      return false
+    }
     ElMessage.error(err instanceof Error ? err.message : '获取播放链接失败')
     return false
   } finally {
-    renewing.value = false
+    if (reqSeq === audioRequestSeq) {
+      renewing.value = false
+    }
   }
 }
 
@@ -244,6 +282,7 @@ function handleLoadedMetadata() {
     currentMs.value = Math.round(safeTarget * 1000)
     pendingSeekSec = null
   }
+  lastProgressBaselineMs = currentMs.value
   if (pendingAutoPlay) {
     pendingAutoPlay = false
     audio.play().catch(() => {
@@ -253,8 +292,10 @@ function handleLoadedMetadata() {
 }
 
 async function handleAudioError() {
-  if (!props.hasAudio) return
+  if (unmounted || !props.hasAudio || renewing.value) return
   if (consecutiveErrorCount >= 2) {
+    isPlaying.value = false
+    pendingAutoPlay = false
     ElMessage.error('音频加载失败，请稍后重试')
     return
   }
@@ -270,6 +311,9 @@ function handleTimeUpdate() {
   const audio = audioRef.value
   if (!audio) return
   const ms = Math.round(audio.currentTime * 1000)
+  if (consecutiveErrorCount > 0 && !audio.paused && ms > lastProgressBaselineMs) {
+    consecutiveErrorCount = 0
+  }
   currentMs.value = ms
   emit('time-update', ms)
 }
@@ -283,6 +327,8 @@ async function togglePlay() {
     return
   }
 
+  consecutiveErrorCount = 0
+  lastProgressBaselineMs = currentMs.value
   if (isUrlExpiringSoon() || !audio.src) {
     await ensureFreshAudioUrl(currentMs.value / 1000, true)
     return
@@ -297,6 +343,8 @@ async function seekToMs(ms: number, autoPlay = true) {
   const audio = audioRef.value
   if (!audio || !props.hasAudio) return
   const targetSec = Math.max(0, ms / 1000)
+  consecutiveErrorCount = 0
+  lastProgressBaselineMs = Math.round(targetSec * 1000)
 
   if (isUrlExpiringSoon() || !audio.src) {
     await ensureFreshAudioUrl(targetSec, autoPlay)
@@ -357,10 +405,7 @@ function handleKeydown(e: KeyboardEvent) {
 watch(
   () => [props.interviewId, props.hasAudio] as const,
   async ([, hasAudio]) => {
-    audioUrl.value = null
-    expiresAtMs.value = 0
-    currentMs.value = 0
-    loadedDurationMs.value = 0
+    resetAudioState()
     if (hasAudio) {
       await ensureFreshAudioUrl(0, false)
     }
@@ -368,6 +413,7 @@ watch(
 )
 
 onMounted(() => {
+  unmounted = false
   if (props.hasAudio) {
     ensureFreshAudioUrl(0, false)
   }
@@ -375,6 +421,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unmounted = true
+  resetAudioState()
   window.removeEventListener('keydown', handleKeydown)
 })
 

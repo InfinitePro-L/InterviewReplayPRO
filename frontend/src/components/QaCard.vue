@@ -37,30 +37,37 @@
       <div class="flex items-center gap-2.5">
         <button
           type="button"
-          class="text-[11px] font-medium text-[#5E6370] hover:text-[#3849B8] cursor-pointer"
+          :disabled="readonly"
+          :title="readonly ? '问答正在提取中，暂不支持编辑' : undefined"
+          class="text-[11px] font-medium text-[#5E6370] hover:text-[#3849B8] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           @click="toggleInlineEdit"
         >
           {{ inlineEditing ? '收起笔记' : '编辑笔记' }}
         </button>
         <button
           type="button"
-          class="text-[11px] text-[#5E6370] hover:text-[#3849B8] cursor-pointer"
-          @click="$emit('edit', qa)"
+          :disabled="readonly"
+          :title="readonly ? '问答正在提取中，暂不支持编辑' : undefined"
+          class="text-[11px] text-[#5E6370] hover:text-[#3849B8] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          @click="!readonly && $emit('edit', qa)"
         >
           编辑问答
         </button>
         <button
           type="button"
-          class="text-[11px] text-[#9A9EA8] hover:text-[#BC3A3A] cursor-pointer"
-          @click="$emit('delete', qa)"
+          :disabled="readonly"
+          :title="readonly ? '问答正在提取中，暂不支持编辑' : undefined"
+          class="text-[11px] text-[#9A9EA8] hover:text-[#BC3A3A] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          @click="!readonly && $emit('delete', qa)"
         >
           删除
         </button>
         <button
           type="button"
-          class="cursor-pointer flex items-center"
-          :title="qa.isStarred ? '取消标星' : '标星重点复盘'"
-          @click="$emit('toggle-star', qa)"
+          :disabled="readonly"
+          class="cursor-pointer flex items-center disabled:opacity-45 disabled:cursor-not-allowed"
+          :title="readonly ? '问答正在提取中，暂不支持编辑' : (qa.isStarred ? '取消标星' : '标星重点复盘')"
+          @click="!readonly && $emit('toggle-star', qa)"
         >
           <svg
             v-if="qa.isStarred"
@@ -82,14 +89,15 @@
         </button>
         <button
           type="button"
-          title="点击切换掌握状态"
-          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition"
+          :disabled="readonly"
+          :title="readonly ? '问答正在提取中，暂不支持编辑' : '点击切换掌握状态'"
+          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition disabled:opacity-50 disabled:cursor-not-allowed"
           :style="{
             background: masteryMeta.bg,
             color: masteryMeta.fg,
             borderColor: masteryMeta.bd,
           }"
-          @click="$emit('change-mastery', qa, masteryMeta.next)"
+          @click="!readonly && $emit('change-mastery', qa, masteryMeta.next)"
         >
           <span class="w-1.5 h-1.5 rounded-full" :style="{ background: masteryMeta.dot }"></span>
           {{ masteryMeta.label }}
@@ -118,7 +126,8 @@
         <textarea
           v-model="draftNotes"
           rows="2"
-          class="bench-input !text-xs"
+          :disabled="readonly || inlineSaving"
+          class="bench-input !text-xs disabled:opacity-60"
           placeholder="记录回答不足、追问反思或下次改进方向..."
         />
       </div>
@@ -127,24 +136,27 @@
         <textarea
           v-model="draftReference"
           rows="2"
-          class="bench-input !text-xs mono"
+          :disabled="readonly || inlineSaving"
+          class="bench-input !text-xs mono disabled:opacity-60"
           placeholder="选填"
         />
       </div>
       <div class="flex justify-end gap-2">
         <button
           type="button"
-          class="btn-tactile-ghost px-3 py-1 text-[11px] cursor-pointer"
+          :disabled="inlineSaving"
+          class="btn-tactile-ghost px-3 py-1 text-[11px] cursor-pointer disabled:opacity-50"
           @click="inlineEditing = false"
         >
           取消
         </button>
         <button
           type="button"
-          class="btn-tactile-accent px-3 py-1 text-[11px] font-semibold cursor-pointer"
+          :disabled="readonly || inlineSaving"
+          class="btn-tactile-accent px-3 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           @click="saveInlineNotes"
         >
-          保存笔记
+          {{ inlineSaving ? '保存中...' : '保存笔记' }}
         </button>
       </div>
     </div>
@@ -174,13 +186,19 @@ import { formatMs, MASTERY_STATUS_META } from '@/utils/format'
 const props = defineProps<{
   qa: QaItem
   active?: boolean
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'jump', qa: QaItem): void
   (e: 'toggle-star', qa: QaItem): void
   (e: 'change-mastery', qa: QaItem, status: MasteryStatus): void
-  (e: 'save-notes', qa: QaItem, payload: { userNotes: string; userReference: string }): void
+  (
+    e: 'save-notes',
+    qa: QaItem,
+    payload: { userNotes: string; userReference: string },
+    done: (succeeded: boolean) => void
+  ): void
   (e: 'edit', qa: QaItem): void
   (e: 'delete', qa: QaItem): void
 }>()
@@ -188,10 +206,12 @@ const emit = defineEmits<{
 const masteryMeta = computed(() => MASTERY_STATUS_META[props.qa.masteryStatus])
 
 const inlineEditing = ref(false)
+const inlineSaving = ref(false)
 const draftNotes = ref('')
 const draftReference = ref('')
 
 function toggleInlineEdit() {
+  if (props.readonly) return
   if (inlineEditing.value) {
     inlineEditing.value = false
     return
@@ -202,10 +222,21 @@ function toggleInlineEdit() {
 }
 
 function saveInlineNotes() {
-  emit('save-notes', props.qa, {
-    userNotes: draftNotes.value.trim(),
-    userReference: draftReference.value.trim(),
-  })
-  inlineEditing.value = false
+  if (props.readonly || inlineSaving.value) return
+  inlineSaving.value = true
+  emit(
+    'save-notes',
+    props.qa,
+    {
+      userNotes: draftNotes.value.trim(),
+      userReference: draftReference.value.trim(),
+    },
+    (succeeded: boolean) => {
+      inlineSaving.value = false
+      if (succeeded) {
+        inlineEditing.value = false
+      }
+    }
+  )
 }
 </script>

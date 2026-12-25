@@ -202,7 +202,7 @@
                     v-model="qaFilters.starredOnly"
                     type="checkbox"
                     class="accent-[#3849B8] cursor-pointer"
-                    @change="fetchQas"
+                    @change="fetchQas()"
                   />
                   <span>仅看标星</span>
                 </label>
@@ -210,7 +210,7 @@
                 <select
                   v-model="qaFilters.masteryStatus"
                   class="bench-input !h-7 !w-auto !text-[11.5px] !py-0 !pl-2.5 !pr-7"
-                  @change="fetchQas"
+                  @change="fetchQas()"
                 >
                   <option value="">掌握状态：全部</option>
                   <option value="TODO">待复盘</option>
@@ -221,7 +221,7 @@
                 <select
                   v-model="qaFilters.category"
                   class="bench-input !h-7 !w-auto !text-[11.5px] !py-0 !pl-2.5 !pr-7"
-                  @change="fetchQas"
+                  @change="fetchQas()"
                 >
                   <option value="">环节分类：全部</option>
                   <option v-for="cat in sceneMeta.categories" :key="cat" :value="cat">
@@ -242,7 +242,9 @@
               <div class="flex items-center gap-2">
                 <button
                   type="button"
-                  class="btn-tactile-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium cursor-pointer"
+                  :disabled="qaReadonly"
+                  :title="qaReadonly ? '问答正在提取中，暂不支持新增或编辑' : undefined"
+                  class="btn-tactile-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   @click="openCreateQa"
                 >
                   <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
@@ -294,11 +296,19 @@
                 }}
               </div>
 
+              <div
+                v-if="qaReadonly && qas.length > 0"
+                class="rounded-[10px] bg-[#EEF1FB] border border-[#CFD7F5] px-3.5 py-2 text-xs text-[#2B3B96]"
+              >
+                正在提取结构化问答，旧列表与笔记暂为只读，提取完成后将自动刷新。
+              </div>
+
               <QaCard
                 v-for="qa in qas"
                 :key="qa.id"
                 :qa="qa"
                 :active="activeQaId === qa.id"
+                :readonly="qaReadonly"
                 @jump="handleJumpFromQa"
                 @toggle-star="handleToggleStar"
                 @change-mastery="handleChangeMastery"
@@ -566,7 +576,7 @@
                 <button
                   type="button"
                   class="shrink-0 inline-flex items-center gap-1.5 rounded-[9px] bg-white border border-[#E6B8B2] px-3 py-1.5 text-xs font-semibold text-[#BC3A3A] hover:bg-[#BC3A3A] hover:text-white transition cursor-pointer"
-                  @click="deleteInterviewModalVisible = true"
+                  @click="openDeleteInterviewConfirm"
                 >
                   <span>彻底删除</span>
                 </button>
@@ -597,6 +607,7 @@
       :interview-type="detail?.interviewType"
       :grad-subtype="detail?.gradProfile?.interviewSubtype"
       :saving="savingQa"
+      :readonly="qaReadonly"
       @create="handleCreateQa"
       @update="handleUpdateQa"
     />
@@ -613,6 +624,7 @@
       loading-text="正在删除..."
       :loading="deletingInterview"
       @confirm="executeDeleteInterview"
+      @cancel="deleteInterviewTarget = null"
     />
 
     <!-- Unified Confirm: Delete Single QA -->
@@ -630,6 +642,7 @@
       confirm-text="确认删除问答"
       :loading="deletingQa"
       @confirm="executeDeleteQa"
+      @cancel="pendingDeleteQa = null; deleteQaTarget = null"
     />
 
     <!-- Unified Confirm: Re-extract QA Overwrite -->
@@ -642,6 +655,7 @@
       confirm-text="确认覆盖并重新提取"
       :loading="actionLoading"
       @confirm="confirmOverwriteExtract"
+      @cancel="overwriteTarget = null"
     >
       <button
         type="button"
@@ -666,6 +680,7 @@
       :confirm-text="summaryConfirmIsStrong ? '确认覆盖并重新生成' : '确认重新生成'"
       :loading="summaryActionLoading"
       @confirm="confirmOverwriteSummary"
+      @cancel="summaryOverwriteTarget = null"
     >
       <button
         v-if="summaryConfirmIsStrong"
@@ -779,15 +794,24 @@ const qaDialogVisible = ref(false)
 const editingQa = ref<QaItem | null>(null)
 
 const overwriteDialogVisible = ref(false)
+const overwriteTarget = ref<{ interviewId: number; epoch: number } | null>(null)
 const summaryOverwriteDialogVisible = ref(false)
+const summaryOverwriteTarget = ref<{
+  interviewId: number
+  epoch: number
+  forceRegenerate: boolean
+  isStrong: boolean
+} | null>(null)
 const summaryConfirmIsStrong = ref(false)
 const pendingSummaryForceRegenerate = ref(false)
 
 const deleteInterviewModalVisible = ref(false)
+const deleteInterviewTarget = ref<{ interviewId: number; epoch: number } | null>(null)
 const deletingInterview = ref(false)
 
 const deleteQaModalVisible = ref(false)
 const pendingDeleteQa = ref<QaItem | null>(null)
+const deleteQaTarget = ref<{ interviewId: number; epoch: number; qa: QaItem } | null>(null)
 const deletingQa = ref(false)
 
 const qaFilters = reactive({
@@ -881,6 +905,8 @@ const canExtractQa = computed(() => {
   return s === 'READY_FOR_EXTRACT' || s === 'COMPLETED' || s === 'EXTRACTING'
 })
 
+const qaReadonly = computed(() => detail.value?.analysisStatus === 'EXTRACTING')
+
 const canGenerateSummary = computed(() => {
   if (!detail.value) return false
   const s = detail.value.analysisStatus
@@ -894,6 +920,52 @@ const canGenerateSummary = computed(() => {
 })
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let pollInFlight = false
+let pollGeneration = 0
+let viewEpoch = 0
+
+function isCurrentView(targetId: number, epoch: number): boolean {
+  return props.id === targetId && viewEpoch === epoch
+}
+
+function openOverwriteQaModal(targetId: number, epoch: number) {
+  if (!isCurrentView(targetId, epoch)) return
+  overwriteTarget.value = { interviewId: targetId, epoch }
+  overwriteDialogVisible.value = true
+}
+
+function openSummaryOverwriteModal(
+  targetId: number,
+  epoch: number,
+  forceRegenerate: boolean,
+  isStrong: boolean
+) {
+  if (!isCurrentView(targetId, epoch)) return
+  pendingSummaryForceRegenerate.value = forceRegenerate
+  summaryConfirmIsStrong.value = isStrong
+  summaryOverwriteTarget.value = { interviewId: targetId, epoch, forceRegenerate, isStrong }
+  summaryOverwriteDialogVisible.value = true
+}
+
+function openDeleteInterviewConfirm() {
+  if (!detail.value) return
+  deleteInterviewTarget.value = { interviewId: props.id, epoch: viewEpoch }
+  deleteInterviewModalVisible.value = true
+}
+
+function closeAllOperationModals() {
+  overwriteDialogVisible.value = false
+  overwriteTarget.value = null
+  summaryOverwriteDialogVisible.value = false
+  summaryOverwriteTarget.value = null
+  deleteQaModalVisible.value = false
+  pendingDeleteQa.value = null
+  deleteQaTarget.value = null
+  deleteInterviewModalVisible.value = false
+  deleteInterviewTarget.value = null
+  qaDialogVisible.value = false
+  editingQa.value = null
+}
 
 function toDatetimeLocalValue(iso: string | null | undefined): string {
   if (!iso) return ''
@@ -933,8 +1005,9 @@ function syncMetaForm(d: InterviewDetail) {
   }
 }
 
-async function fetchTranscript() {
-  const res = await interviewApi.getTranscript(props.id)
+async function fetchTranscript(targetId = props.id, epoch = viewEpoch) {
+  const res = await interviewApi.getTranscript(targetId)
+  if (!isCurrentView(targetId, epoch)) return
   segments.value = res.segments
   speakerMapping.value = res.speakerMapping || {}
   transcriptVersion.value = res.transcriptVersion
@@ -942,12 +1015,13 @@ async function fetchTranscript() {
   transcriptStale.value = res.transcriptStale
 }
 
-async function fetchQas() {
-  const res = await interviewApi.listQas(props.id, {
+async function fetchQas(targetId = props.id, epoch = viewEpoch) {
+  const res = await interviewApi.listQas(targetId, {
     category: qaFilters.category || undefined,
     starredOnly: qaFilters.starredOnly || undefined,
     masteryStatus: qaFilters.masteryStatus || undefined,
   })
+  if (!isCurrentView(targetId, epoch)) return
   qas.value = res.items
   if (detail.value) {
     detail.value.qaCount = res.qaCount
@@ -955,31 +1029,59 @@ async function fetchQas() {
   }
 }
 
-async function fetchSummary() {
+async function fetchSummary(targetId = props.id, epoch = viewEpoch) {
   try {
-    smartSummary.value = await interviewApi.getSummary(props.id)
+    const res = await interviewApi.getSummary(targetId)
+    if (!isCurrentView(targetId, epoch)) return
+    smartSummary.value = res
   } catch {
     // Ignore transient summary load failure
   }
 }
 
 async function fetchAll() {
+  const targetId = props.id
+  const epoch = viewEpoch
   loading.value = true
   try {
     const [d, statusRes] = await Promise.all([
-      interviewApi.getInterview(props.id),
-      interviewApi.getAnalysisStatus(props.id),
+      interviewApi.getInterview(targetId),
+      interviewApi.getAnalysisStatus(targetId),
     ])
+    if (!isCurrentView(targetId, epoch)) return
     detail.value = d
     latestJob.value = statusRes.latestJob
     syncMetaForm(d)
 
-    await Promise.all([fetchTranscript(), fetchQas(), fetchSummary()])
+    await Promise.all([
+      fetchTranscript(targetId, epoch),
+      fetchQas(targetId, epoch),
+      fetchSummary(targetId, epoch),
+    ])
+    if (!isCurrentView(targetId, epoch)) return
+
+    if (route.query.confirmOverwriteQa === '1') {
+      const nextQuery = { ...route.query }
+      delete nextQuery.confirmOverwriteQa
+      router.replace({ query: nextQuery })
+      if (
+        detail.value &&
+        detail.value.qaManuallyModified &&
+        (detail.value.analysisStatus === 'EXTRACT_FAILED' ||
+          detail.value.analysisStatus === 'COMPLETED' ||
+          detail.value.analysisStatus === 'READY_FOR_EXTRACT')
+      ) {
+        openOverwriteQaModal(targetId, epoch)
+      }
+    }
     syncPolling()
   } catch (err) {
+    if (!isCurrentView(targetId, epoch)) return
     ElMessage.error(err instanceof Error ? err.message : '加载面试详情失败')
   } finally {
-    loading.value = false
+    if (isCurrentView(targetId, epoch)) {
+      loading.value = false
+    }
   }
 }
 
@@ -989,44 +1091,64 @@ function syncPolling() {
   const running = mainRunning || summaryRunning
   if (running && !pollTimer) {
     pollTimer = setInterval(async () => {
-      if (!detail.value) return
+      if (!detail.value || pollInFlight) return
+      const targetId = props.id
+      const epoch = viewEpoch
+      const gen = pollGeneration
+      pollInFlight = true
       try {
         const prevStatus = detail.value.analysisStatus
         const prevSummaryStatus = smartSummary.value?.status
-        const [statusRes, summaryRes] = await Promise.all([
-          interviewApi.getAnalysisStatus(props.id),
-          interviewApi.getSummary(props.id),
+        const [statusSettled, summarySettled] = await Promise.allSettled([
+          interviewApi.getAnalysisStatus(targetId),
+          interviewApi.getSummary(targetId),
         ])
-        detail.value.analysisStatus = statusRes.analysisStatus
-        detail.value.lastErrorMessage = statusRes.lastErrorMessage
-        detail.value.qaCount = statusRes.qaCount
-        detail.value.transcriptVersion = statusRes.transcriptVersion
-        detail.value.qaSourceVersion = statusRes.qaSourceVersion
-        detail.value.transcriptStale = statusRes.transcriptStale
-        transcriptVersion.value = statusRes.transcriptVersion
-        qaSourceVersion.value = statusRes.qaSourceVersion
-        transcriptStale.value = statusRes.transcriptStale
-        latestJob.value = statusRes.latestJob
-        smartSummary.value = summaryRes
+        if (!isCurrentView(targetId, epoch) || gen !== pollGeneration || !detail.value) {
+          return
+        }
 
-        if (prevStatus !== statusRes.analysisStatus && !isRunningStatus(statusRes.analysisStatus)) {
-          await Promise.all([fetchTranscript(), fetchQas()])
-          if (statusRes.analysisStatus === 'READY_FOR_EXTRACT') {
-            ElMessage.success('转写与 AI 预校对完成，请在左侧查看或精校文稿后提取问答')
-          } else if (statusRes.analysisStatus === 'COMPLETED') {
-            ElMessage.success('结构化问答提取完成')
+        if (statusSettled.status === 'fulfilled') {
+          const statusRes = statusSettled.value
+          detail.value.analysisStatus = statusRes.analysisStatus
+          detail.value.lastErrorMessage = statusRes.lastErrorMessage
+          detail.value.qaCount = statusRes.qaCount
+          detail.value.transcriptVersion = statusRes.transcriptVersion
+          detail.value.qaSourceVersion = statusRes.qaSourceVersion
+          detail.value.transcriptStale = statusRes.transcriptStale
+          transcriptVersion.value = statusRes.transcriptVersion
+          qaSourceVersion.value = statusRes.qaSourceVersion
+          transcriptStale.value = statusRes.transcriptStale
+          latestJob.value = statusRes.latestJob
+
+          if (prevStatus !== statusRes.analysisStatus && !isRunningStatus(statusRes.analysisStatus)) {
+            await Promise.all([fetchTranscript(targetId, epoch), fetchQas(targetId, epoch)])
+            if (!isCurrentView(targetId, epoch) || gen !== pollGeneration) return
+            if (statusRes.analysisStatus === 'READY_FOR_EXTRACT') {
+              ElMessage.success('转写与 AI 预校对完成，请在左侧查看或精校文稿后提取问答')
+            } else if (statusRes.analysisStatus === 'COMPLETED') {
+              ElMessage.success('结构化问答提取完成')
+            }
           }
         }
-        if (prevSummaryStatus === 'GENERATING' && summaryRes.status !== 'GENERATING') {
-          if (summaryRes.status === 'READY') {
-            ElMessage.success('智能摘要已就绪')
-          } else if (summaryRes.status === 'FAILED') {
-            ElMessage.error(summaryRes.lastErrorMessage || '智能摘要生成失败')
+
+        if (summarySettled.status === 'fulfilled') {
+          const summaryRes = summarySettled.value
+          smartSummary.value = summaryRes
+          if (prevSummaryStatus === 'GENERATING' && summaryRes.status !== 'GENERATING') {
+            if (summaryRes.status === 'READY') {
+              ElMessage.success('智能摘要已就绪')
+            } else if (summaryRes.status === 'FAILED') {
+              ElMessage.error(summaryRes.lastErrorMessage || '智能摘要生成失败')
+            }
           }
         }
         syncPolling()
       } catch {
         // Ignore polling jitter
+      } finally {
+        if (gen === pollGeneration) {
+          pollInFlight = false
+        }
       }
     }, 2000)
   } else if (!running && pollTimer) {
@@ -1139,15 +1261,17 @@ async function jumpToUploadAudio() {
 
 async function requestGenerateSummary(
   options: { forceRegenerate: boolean; isRetry?: boolean },
-  confirmedOverwrite = false
+  confirmedOverwrite = false,
+  targetId = props.id,
+  epoch = viewEpoch,
+  strongOverwrite?: boolean
 ) {
-  if (!detail.value) return
+  if (!detail.value || !isCurrentView(targetId, epoch)) return
   const { forceRegenerate, isRetry = false } = options
+  const effectiveStrong = strongOverwrite ?? summaryConfirmIsStrong.value
 
   if (smartSummary.value?.manuallyModified && !confirmedOverwrite) {
-    pendingSummaryForceRegenerate.value = forceRegenerate
-    summaryConfirmIsStrong.value = true
-    summaryOverwriteDialogVisible.value = true
+    openSummaryOverwriteModal(targetId, epoch, forceRegenerate, true)
     return
   }
 
@@ -1158,29 +1282,32 @@ async function requestGenerateSummary(
     smartSummary.value?.hasContent &&
     !smartSummary.value.manuallyModified
   ) {
-    pendingSummaryForceRegenerate.value = forceRegenerate
-    summaryConfirmIsStrong.value = false
-    summaryOverwriteDialogVisible.value = true
+    openSummaryOverwriteModal(targetId, epoch, forceRegenerate, false)
     return
   }
 
   summaryActionLoading.value = true
   try {
-    const res = await interviewApi.generateSummary(props.id, {
+    const res = await interviewApi.generateSummary(targetId, {
       forceRegenerate,
-      confirmedOverwrite: summaryConfirmIsStrong.value ? confirmedOverwrite : false,
+      confirmedOverwrite: effectiveStrong ? confirmedOverwrite : false,
       expectedSummaryVersion:
-        summaryConfirmIsStrong.value && confirmedOverwrite
+        effectiveStrong && confirmedOverwrite
           ? (smartSummary.value?.summaryVersion ?? null)
           : null,
     })
+    if (!isCurrentView(targetId, epoch)) return
     summaryOverwriteDialogVisible.value = false
+    summaryOverwriteTarget.value = null
     if (res.reused && res.summary) {
       smartSummary.value = res.summary
       ElMessage.success('已复用当前逐字稿版本的智能摘要')
       return
     }
-    await fetchSummary()
+    pollGeneration += 1
+    pollInFlight = false
+    await fetchSummary(targetId, epoch)
+    if (!isCurrentView(targetId, epoch)) return
     ElMessage.success(
       res.alreadyRunning
         ? '智能摘要正在生成中，请稍候'
@@ -1188,27 +1315,39 @@ async function requestGenerateSummary(
     )
     syncPolling()
   } catch (err) {
+    if (!isCurrentView(targetId, epoch)) return
     if (err instanceof ApiError && err.code === ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED) {
-      pendingSummaryForceRegenerate.value = forceRegenerate
-      summaryConfirmIsStrong.value = true
-      await fetchSummary()
-      summaryOverwriteDialogVisible.value = true
+      await fetchSummary(targetId, epoch)
+      if (!isCurrentView(targetId, epoch)) return
+      openSummaryOverwriteModal(targetId, epoch, forceRegenerate, true)
       return
     }
     if (err instanceof ApiError && err.code === ERROR_CODES.CONFLICT_STATE) {
       summaryOverwriteDialogVisible.value = false
-      await fetchSummary()
+      summaryOverwriteTarget.value = null
+      await fetchSummary(targetId, epoch)
     }
     ElMessage.error(err instanceof Error ? err.message : '触发智能摘要生成失败')
   } finally {
-    summaryActionLoading.value = false
+    if (isCurrentView(targetId, epoch)) {
+      summaryActionLoading.value = false
+    }
   }
 }
 
 function confirmOverwriteSummary() {
+  const target = summaryOverwriteTarget.value
+  if (!target || !isCurrentView(target.interviewId, target.epoch)) {
+    summaryOverwriteDialogVisible.value = false
+    summaryOverwriteTarget.value = null
+    return
+  }
   requestGenerateSummary(
-    { forceRegenerate: pendingSummaryForceRegenerate.value, isRetry: true },
-    true
+    { forceRegenerate: target.forceRegenerate, isRetry: true },
+    true,
+    target.interviewId,
+    target.epoch,
+    target.isStrong
   )
 }
 
@@ -1248,49 +1387,81 @@ async function handleSaveTranscript(payload: UpdateTranscriptPayload) {
   }
 }
 
-async function requestExtractQa(confirmedOverwrite: boolean) {
-  if (!detail.value) return
+async function requestExtractQa(
+  confirmedOverwrite: boolean,
+  targetId = props.id,
+  epoch = viewEpoch
+) {
+  if (!detail.value || !isCurrentView(targetId, epoch)) return
   if (detail.value.qaManuallyModified && !confirmedOverwrite) {
-    overwriteDialogVisible.value = true
+    openOverwriteQaModal(targetId, epoch)
     return
   }
 
   actionLoading.value = true
   try {
-    const res = await interviewApi.extractQa(props.id, confirmedOverwrite)
+    const res = await interviewApi.extractQa(targetId, confirmedOverwrite)
+    if (!isCurrentView(targetId, epoch) || !detail.value) return
     detail.value.analysisStatus = res.analysisStatus
+    detail.value.lastErrorMessage = null
     overwriteDialogVisible.value = false
+    overwriteTarget.value = null
+    pollGeneration += 1
+    pollInFlight = false
     ElMessage.success('已启动结构化问答提取，旧列表在完成前仍保持可读')
     syncPolling()
   } catch (err) {
+    if (!isCurrentView(targetId, epoch) || !detail.value) return
     if (err instanceof ApiError && err.code === ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED) {
       detail.value.qaManuallyModified = true
-      overwriteDialogVisible.value = true
+      openOverwriteQaModal(targetId, epoch)
       return
     }
     ElMessage.error(err instanceof Error ? err.message : '触发问答提取失败')
   } finally {
-    actionLoading.value = false
+    if (isCurrentView(targetId, epoch)) {
+      actionLoading.value = false
+    }
   }
 }
 
 function confirmOverwriteExtract() {
-  requestExtractQa(true)
+  const target = overwriteTarget.value
+  if (!target || !isCurrentView(target.interviewId, target.epoch)) {
+    overwriteDialogVisible.value = false
+    overwriteTarget.value = null
+    return
+  }
+  requestExtractQa(true, target.interviewId, target.epoch)
 }
 
 async function handleRetry() {
   if (!detail.value) return
+  const targetId = props.id
+  const epoch = viewEpoch
   actionLoading.value = true
   try {
-    const res = await interviewApi.retryJob(props.id)
+    const res = await interviewApi.retryJob(targetId)
+    if (!isCurrentView(targetId, epoch) || !detail.value) return
     detail.value.analysisStatus = res.analysisStatus
     detail.value.lastErrorMessage = null
+    pollGeneration += 1
+    pollInFlight = false
     ElMessage.success('已从失败阶段发起断点重试')
     syncPolling()
   } catch (err) {
+    if (!isCurrentView(targetId, epoch) || !detail.value) return
+    if (err instanceof ApiError && err.code === ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED) {
+      detail.value.qaManuallyModified = true
+      openOverwriteQaModal(targetId, epoch)
+      return
+    }
+    await refreshStatusOnConflict(err, targetId, epoch)
     ElMessage.error(err instanceof Error ? err.message : '重试失败')
   } finally {
-    actionLoading.value = false
+    if (isCurrentView(targetId, epoch)) {
+      actionLoading.value = false
+    }
   }
 }
 
@@ -1326,93 +1497,221 @@ function resetQaFilters() {
   fetchQas()
 }
 
+async function refreshStatusOnConflict(err: unknown, targetId: number, epoch: number) {
+  if (
+    !(err instanceof ApiError) ||
+    err.code !== ERROR_CODES.CONFLICT_STATE ||
+    !isCurrentView(targetId, epoch) ||
+    !detail.value
+  ) {
+    return
+  }
+  try {
+    const statusRes = await interviewApi.getAnalysisStatus(targetId)
+    if (!isCurrentView(targetId, epoch) || !detail.value) {
+      return
+    }
+    detail.value.analysisStatus = statusRes.analysisStatus
+    detail.value.lastErrorMessage = statusRes.lastErrorMessage
+    detail.value.qaCount = statusRes.qaCount
+    detail.value.transcriptVersion = statusRes.transcriptVersion
+    detail.value.qaSourceVersion = statusRes.qaSourceVersion
+    detail.value.transcriptStale = statusRes.transcriptStale
+    transcriptVersion.value = statusRes.transcriptVersion
+    qaSourceVersion.value = statusRes.qaSourceVersion
+    transcriptStale.value = statusRes.transcriptStale
+    latestJob.value = statusRes.latestJob
+    if (!isRunningStatus(statusRes.analysisStatus)) {
+      await fetchQas(targetId, epoch)
+      if (!isCurrentView(targetId, epoch)) return
+    }
+    syncPolling()
+  } catch {
+    // 忽略状态刷新异常，优先保留原错误提示
+  }
+}
+
 function openCreateQa() {
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    return
+  }
   editingQa.value = null
   qaDialogVisible.value = true
 }
 
 function openEditQa(qa: QaItem) {
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    return
+  }
   editingQa.value = qa
   qaDialogVisible.value = true
 }
 
 async function handleCreateQa(payload: CreateQaPayload) {
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    return
+  }
+  const targetId = props.id
+  const epoch = viewEpoch
   savingQa.value = true
   try {
-    await interviewApi.createQa(props.id, payload)
+    await interviewApi.createQa(targetId, payload)
+    if (!isCurrentView(targetId, epoch)) return
     qaDialogVisible.value = false
-    await fetchQas()
+    await fetchQas(targetId, epoch)
+    if (!isCurrentView(targetId, epoch)) return
     ElMessage.success('已新增问答记录')
   } catch (err) {
+    if (!isCurrentView(targetId, epoch)) return
+    await refreshStatusOnConflict(err, targetId, epoch)
     ElMessage.error(err instanceof Error ? err.message : '新增失败')
   } finally {
-    savingQa.value = false
+    if (isCurrentView(targetId, epoch)) {
+      savingQa.value = false
+    }
   }
 }
 
 async function handleUpdateQa(qaId: number, payload: UpdateQaPayload) {
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    return
+  }
+  const targetId = props.id
+  const epoch = viewEpoch
   savingQa.value = true
   try {
-    await interviewApi.updateQa(props.id, qaId, payload)
+    await interviewApi.updateQa(targetId, qaId, payload)
+    if (!isCurrentView(targetId, epoch)) return
     qaDialogVisible.value = false
-    await fetchQas()
+    await fetchQas(targetId, epoch)
+    if (!isCurrentView(targetId, epoch)) return
     ElMessage.success('问答已更新')
   } catch (err) {
+    if (!isCurrentView(targetId, epoch)) return
+    await refreshStatusOnConflict(err, targetId, epoch)
     ElMessage.error(err instanceof Error ? err.message : '更新失败')
   } finally {
-    savingQa.value = false
+    if (isCurrentView(targetId, epoch)) {
+      savingQa.value = false
+    }
   }
 }
 
 async function handleToggleStar(qa: QaItem) {
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    return
+  }
+  const targetId = props.id
+  const epoch = viewEpoch
   try {
-    await interviewApi.updateQa(props.id, qa.id, { isStarred: !qa.isStarred })
-    await fetchQas()
+    await interviewApi.updateQa(targetId, qa.id, { isStarred: !qa.isStarred })
+    if (!isCurrentView(targetId, epoch)) return
+    await fetchQas(targetId, epoch)
   } catch (err) {
+    if (!isCurrentView(targetId, epoch)) return
+    await refreshStatusOnConflict(err, targetId, epoch)
     ElMessage.error(err instanceof Error ? err.message : '更新标星失败')
   }
 }
 
 async function handleChangeMastery(qa: QaItem, status: MasteryStatus) {
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    return
+  }
+  const targetId = props.id
+  const epoch = viewEpoch
   try {
-    await interviewApi.updateQa(props.id, qa.id, { masteryStatus: status })
-    await fetchQas()
+    await interviewApi.updateQa(targetId, qa.id, { masteryStatus: status })
+    if (!isCurrentView(targetId, epoch)) return
+    await fetchQas(targetId, epoch)
   } catch (err) {
+    if (!isCurrentView(targetId, epoch)) return
+    await refreshStatusOnConflict(err, targetId, epoch)
     ElMessage.error(err instanceof Error ? err.message : '更新掌握状态失败')
   }
 }
 
 async function handleSaveQaNotes(
   qa: QaItem,
-  payload: { userNotes: string; userReference: string }
+  payload: { userNotes: string; userReference: string },
+  done?: (succeeded: boolean) => void
 ) {
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    done?.(false)
+    return
+  }
+  const targetId = props.id
+  const epoch = viewEpoch
   try {
-    await interviewApi.updateQa(props.id, qa.id, payload)
-    await fetchQas()
-    ElMessage.success('复盘笔记已保存')
+    await interviewApi.updateQa(targetId, qa.id, payload)
+    if (!isCurrentView(targetId, epoch)) {
+      done?.(true)
+      return
+    }
+    await fetchQas(targetId, epoch)
+    done?.(true)
+    if (isCurrentView(targetId, epoch)) {
+      ElMessage.success('复盘笔记已保存')
+    }
   } catch (err) {
+    done?.(false)
+    if (!isCurrentView(targetId, epoch)) return
+    await refreshStatusOnConflict(err, targetId, epoch)
     ElMessage.error(err instanceof Error ? err.message : '保存笔记失败')
   }
 }
 
 function openDeleteQaConfirm(qa: QaItem) {
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    return
+  }
   pendingDeleteQa.value = qa
+  deleteQaTarget.value = { interviewId: props.id, epoch: viewEpoch, qa }
   deleteQaModalVisible.value = true
 }
 
 async function executeDeleteQa() {
-  if (!pendingDeleteQa.value || deletingQa.value) return
-  deletingQa.value = true
-  try {
-    await interviewApi.deleteQa(props.id, pendingDeleteQa.value.id)
+  const target = deleteQaTarget.value
+  if (!target || deletingQa.value) return
+  if (!isCurrentView(target.interviewId, target.epoch)) {
     deleteQaModalVisible.value = false
     pendingDeleteQa.value = null
-    await fetchQas()
+    deleteQaTarget.value = null
+    return
+  }
+  if (qaReadonly.value) {
+    ElMessage.warning('问答正在提取中，暂不支持编辑')
+    deleteQaModalVisible.value = false
+    pendingDeleteQa.value = null
+    deleteQaTarget.value = null
+    return
+  }
+  deletingQa.value = true
+  try {
+    await interviewApi.deleteQa(target.interviewId, target.qa.id)
+    if (!isCurrentView(target.interviewId, target.epoch)) return
+    deleteQaModalVisible.value = false
+    pendingDeleteQa.value = null
+    deleteQaTarget.value = null
+    await fetchQas(target.interviewId, target.epoch)
+    if (!isCurrentView(target.interviewId, target.epoch)) return
     ElMessage.success('已删除该条问答')
   } catch (err) {
+    if (!isCurrentView(target.interviewId, target.epoch)) return
+    await refreshStatusOnConflict(err, target.interviewId, target.epoch)
     ElMessage.error(err instanceof Error ? err.message : '删除失败')
   } finally {
-    deletingQa.value = false
+    if (isCurrentView(target.interviewId, target.epoch)) {
+      deletingQa.value = false
+    }
   }
 }
 
@@ -1492,6 +1791,8 @@ async function handleUploadAudioInDetail(e: Event) {
     return
   }
 
+  const targetId = props.id
+  const epoch = viewEpoch
   uploadingAudio.value = true
   uploadingFileName.value = file.name
   uploadDetailPhase.value = isDemoMode() ? 'uploading' : 'hashing'
@@ -1503,14 +1804,16 @@ async function handleUploadAudioInDetail(e: Event) {
   try {
     let res
     if (isDemoMode()) {
-      res = await interviewApi.uploadAudio(props.id, file, (progress) => {
+      res = await interviewApi.uploadAudio(targetId, file, (progress) => {
+        if (!isCurrentView(targetId, epoch)) return
         uploadPercent.value = progress.percent
         uploadedBytes.value = progress.loaded
         uploadTotalBytes.value = progress.total
       })
     } else {
-      res = await uploadAudioMultipart(props.id, file, {
+      res = await uploadAudioMultipart(targetId, file, {
         onProgress: (progress) => {
+          if (!isCurrentView(targetId, epoch)) return
           uploadDetailPhase.value = progress.stage
           uploadPercent.value = progress.percent
           uploadedBytes.value = progress.loadedBytes
@@ -1518,11 +1821,15 @@ async function handleUploadAudioInDetail(e: Event) {
         },
       })
     }
+    if (!isCurrentView(targetId, epoch) || !detail.value) return
     detail.value.hasAudio = true
     detail.value.analysisStatus = res.analysisStatus
+    pollGeneration += 1
+    pollInFlight = false
     ElMessage.success('录音已上传并开始异步转码与转写')
     syncPolling()
   } catch (err) {
+    if (!isCurrentView(targetId, epoch)) return
     ElMessage.error(err instanceof Error ? err.message : '上传失败')
   } finally {
     uploadingAudio.value = false
@@ -1535,17 +1842,28 @@ async function handleUploadAudioInDetail(e: Event) {
 }
 
 async function executeDeleteInterview() {
-  if (!detail.value || deletingInterview.value) return
+  const target = deleteInterviewTarget.value
+  if (!detail.value || !target || deletingInterview.value) return
+  if (!isCurrentView(target.interviewId, target.epoch)) {
+    deleteInterviewModalVisible.value = false
+    deleteInterviewTarget.value = null
+    return
+  }
   deletingInterview.value = true
   try {
-    await interviewApi.deleteInterview(props.id)
+    await interviewApi.deleteInterview(target.interviewId)
+    if (!isCurrentView(target.interviewId, target.epoch)) return
     deleteInterviewModalVisible.value = false
+    deleteInterviewTarget.value = null
     ElMessage.success('已彻底删除该面试档案')
     goBack()
   } catch (err) {
+    if (!isCurrentView(target.interviewId, target.epoch)) return
     ElMessage.error(err instanceof Error ? err.message : '删除失败')
   } finally {
-    deletingInterview.value = false
+    if (isCurrentView(target.interviewId, target.epoch)) {
+      deletingInterview.value = false
+    }
   }
 }
 
@@ -1559,10 +1877,19 @@ function syncTabFromRoute() {
 watch(
   () => props.id,
   () => {
+    viewEpoch += 1
+    pollGeneration += 1
+    pollInFlight = false
     if (pollTimer) {
       clearInterval(pollTimer)
       pollTimer = null
     }
+    closeAllOperationModals()
+    actionLoading.value = false
+    summaryActionLoading.value = false
+    savingQa.value = false
+    deletingQa.value = false
+    deletingInterview.value = false
     highlightRange.value = null
     activeQaId.value = null
     syncTabFromRoute()

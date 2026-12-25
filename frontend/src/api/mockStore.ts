@@ -1298,6 +1298,67 @@ function computeStale(detail: InterviewDetail): boolean {
   return detail.qaSourceVersion !== null && detail.qaSourceVersion !== detail.transcriptVersion
 }
 
+function scheduleMockQaExtraction(
+  entry: MockInterviewEntry,
+  inputVersion: number,
+  expectedJobId: number
+) {
+  setTimeout(() => {
+    if (
+      !store.includes(entry) ||
+      entry.detail.analysisStatus !== 'EXTRACTING' ||
+      entry.latestJob?.id !== expectedJobId
+    ) {
+      return
+    }
+    const isGrad = entry.detail.interviewType === 'GRAD_RECOMMENDATION'
+    const isMentor = isGrad && entry.detail.gradProfile?.interviewSubtype === 'MENTOR_PRIVATE'
+    const generated: QaItem[] = []
+    for (let i = 0; i < entry.segments.length; i += 2) {
+      const qSeg = entry.segments[i]
+      const aSeg = entry.segments[i + 1] || qSeg
+      generated.push({
+        id: nextQaId++,
+        sortOrder: generated.length + 1,
+        category: isMentor
+          ? i === 0
+            ? '科研项目'
+            : '综合素质'
+          : isGrad
+            ? i === 0
+              ? '专业课基础'
+              : '科研项目'
+            : i === 0
+              ? '场景设计'
+              : '项目深挖',
+        question: qSeg.editedText.slice(0, 42) + (qSeg.editedText.length > 42 ? '…' : ''),
+        answerSummary: aSeg.editedText,
+        startSeqId: qSeg.seqId,
+        endSeqId: aSeg.seqId,
+        startMs: qSeg.startMs,
+        endMs: aSeg.endMs,
+        userNotes: '',
+        userReference: '',
+        isStarred: false,
+        masteryStatus: 'TODO',
+        source: 'AI',
+        updatedAt: nowIso(),
+      })
+    }
+    entry.qas = generated
+    entry.detail.qaCount = generated.length
+    entry.detail.qaSourceVersion = inputVersion
+    entry.detail.qaManuallyModified = false
+    entry.detail.transcriptStale = computeStale(entry.detail)
+    entry.detail.analysisStatus = 'COMPLETED'
+    entry.detail.updatedAt = nowIso()
+    if (entry.latestJob) {
+      entry.latestJob.status = 'SUCCEEDED'
+      entry.latestJob.finishedAt = nowIso()
+    }
+  }, 1500)
+}
+
 export const mockApi = {
   async listInterviews(query: ListInterviewsQuery = {}): Promise<PageResponse<InterviewSummary>> {
     await delay()
@@ -1691,11 +1752,19 @@ export const mockApi = {
     } else if (status === 'PROOFREAD_FAILED') {
       nextStatus = 'PROOFREADING'
     } else if (status === 'EXTRACT_FAILED') {
+      if (entry.detail.qaManuallyModified) {
+        throw new ApiError(
+          ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED,
+          '当前面试已有人工复盘记录，重新提取将覆盖现有问答列表，请确认后重试。',
+          409
+        )
+      }
       nextStatus = 'EXTRACTING'
     } else {
       throw new ApiError(ERROR_CODES.CONFLICT_STATE, '当前状态不可重试', 409)
     }
 
+    const inputVersion = entry.detail.transcriptVersion
     entry.detail.analysisStatus = nextStatus
     entry.detail.lastErrorMessage = null
     entry.latestJob = {
@@ -1713,20 +1782,19 @@ export const mockApi = {
       finishedAt: null,
     }
 
-    setTimeout(() => {
-      if (!store.includes(entry)) return
-      if (nextStatus === 'EXTRACTING') {
-        entry.detail.analysisStatus = 'COMPLETED'
-        entry.detail.qaSourceVersion = entry.detail.transcriptVersion
-        entry.detail.transcriptStale = false
-      } else {
+    if (nextStatus === 'EXTRACTING') {
+      scheduleMockQaExtraction(entry, inputVersion, jobId)
+    } else {
+      setTimeout(() => {
+        if (!store.includes(entry) || entry.latestJob?.id !== jobId) return
         entry.detail.analysisStatus = 'READY_FOR_EXTRACT'
-      }
-      if (entry.latestJob) {
-        entry.latestJob.status = 'SUCCEEDED'
-        entry.latestJob.finishedAt = nowIso()
-      }
-    }, 1500)
+        entry.detail.updatedAt = nowIso()
+        if (entry.latestJob) {
+          entry.latestJob.status = 'SUCCEEDED'
+          entry.latestJob.finishedAt = nowIso()
+        }
+      }, 1500)
+    }
 
     return { jobId, analysisStatus: nextStatus }
   },
@@ -1746,6 +1814,13 @@ export const mockApi = {
   async extractQa(id: number, confirmedOverwrite: boolean): Promise<JobDispatchResponse> {
     await delay()
     const entry = findEntry(id)
+    if (
+      entry.detail.analysisStatus !== 'READY_FOR_EXTRACT' &&
+      entry.detail.analysisStatus !== 'COMPLETED' &&
+      entry.detail.analysisStatus !== 'EXTRACT_FAILED'
+    ) {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '当前状态不允许提取问答', 409)
+    }
     if (entry.detail.qaManuallyModified && !confirmedOverwrite) {
       throw new ApiError(
         ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED,
@@ -1767,54 +1842,7 @@ export const mockApi = {
       finishedAt: null,
     }
 
-    setTimeout(() => {
-      if (!store.includes(entry)) return
-      const isGrad = entry.detail.interviewType === 'GRAD_RECOMMENDATION'
-      const isMentor = isGrad && entry.detail.gradProfile?.interviewSubtype === 'MENTOR_PRIVATE'
-      const generated: QaItem[] = []
-      for (let i = 0; i < entry.segments.length; i += 2) {
-        const qSeg = entry.segments[i]
-        const aSeg = entry.segments[i + 1] || qSeg
-        generated.push({
-          id: nextQaId++,
-          sortOrder: generated.length + 1,
-          category: isMentor
-            ? i === 0
-              ? '科研项目'
-              : '综合素质'
-            : isGrad
-              ? i === 0
-                ? '专业课基础'
-                : '科研项目'
-              : i === 0
-                ? '场景设计'
-                : '项目深挖',
-          question: qSeg.editedText.slice(0, 42) + (qSeg.editedText.length > 42 ? '…' : ''),
-          answerSummary: aSeg.editedText,
-          startSeqId: qSeg.seqId,
-          endSeqId: aSeg.seqId,
-          startMs: qSeg.startMs,
-          endMs: aSeg.endMs,
-          userNotes: '',
-          userReference: '',
-          isStarred: false,
-          masteryStatus: 'TODO',
-          source: 'AI',
-          updatedAt: nowIso(),
-        })
-      }
-      entry.qas = generated
-      entry.detail.qaCount = generated.length
-      entry.detail.qaSourceVersion = inputVersion
-      entry.detail.qaManuallyModified = false
-      entry.detail.transcriptStale = computeStale(entry.detail)
-      entry.detail.analysisStatus = 'COMPLETED'
-      entry.detail.updatedAt = nowIso()
-      if (entry.latestJob) {
-        entry.latestJob.status = 'SUCCEEDED'
-        entry.latestJob.finishedAt = nowIso()
-      }
-    }, 1500)
+    scheduleMockQaExtraction(entry, inputVersion, jobId)
 
     return { jobId, analysisStatus: 'EXTRACTING' }
   },
@@ -1916,6 +1944,9 @@ export const mockApi = {
   async createQa(id: number, payload: CreateQaPayload): Promise<QaItem> {
     await delay()
     const entry = findEntry(id)
+    if (entry.detail.analysisStatus === 'EXTRACTING') {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '问答正在提取中，暂不支持编辑', 409)
+    }
     const startSeg = payload.startSeqId
       ? entry.segments.find((s) => s.seqId === payload.startSeqId)
       : undefined
@@ -1950,6 +1981,9 @@ export const mockApi = {
   async updateQa(id: number, qaId: number, payload: UpdateQaPayload): Promise<QaItem> {
     await delay(100)
     const entry = findEntry(id)
+    if (entry.detail.analysisStatus === 'EXTRACTING') {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '问答正在提取中，暂不支持编辑', 409)
+    }
     const item = entry.qas.find((q) => q.id === qaId)
     if (!item) throw new ApiError(ERROR_CODES.NOT_FOUND, '问答记录不存在', 404)
     Object.assign(item, payload, { updatedAt: nowIso() })
@@ -1961,6 +1995,9 @@ export const mockApi = {
   async deleteQa(id: number, qaId: number): Promise<{ deleted: true; qaCount: number }> {
     await delay()
     const entry = findEntry(id)
+    if (entry.detail.analysisStatus === 'EXTRACTING') {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '问答正在提取中，暂不支持编辑', 409)
+    }
     const idx = entry.qas.findIndex((q) => q.id === qaId)
     if (idx === -1) throw new ApiError(ERROR_CODES.NOT_FOUND, '问答记录不存在', 404)
     entry.qas.splice(idx, 1)

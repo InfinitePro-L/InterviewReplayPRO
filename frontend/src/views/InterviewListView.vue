@@ -622,6 +622,18 @@
       :loading="deleting"
       @confirm="executeDelete"
     />
+
+    <ConfirmModal
+      v-model:visible="retryOverwriteModalVisible"
+      title="需要确认覆盖人工问答"
+      subtitle="该场次存在已人工编辑或补充的复盘记录"
+      :items="retryOverwriteTarget ? [getRecordDisplayInfo(retryOverwriteTarget).compactLabel] : []"
+      notice="重新提取结构化问答将覆盖现有问答列表与笔记。建议先前往详情页核对或导出 Markdown 备份，再确认覆盖。"
+      tone="warning"
+      confirm-text="前往详情确认"
+      @confirm="confirmNavigateToDetailOverwrite"
+      @cancel="retryOverwriteTarget = null"
+    />
   </div>
 </template>
 
@@ -629,18 +641,20 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { ApiError } from '@/api/http'
 import { interviewApi, isDemoMode, isStaticDemoBuild, setDemoMode } from '@/api/interviews'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import CreateInterviewDialog from '@/components/CreateInterviewDialog.vue'
-import type {
-  AdmissionStage,
-  AnalysisStatus,
-  DegreeType,
-  GradInterviewSubtype,
-  InterviewSummary,
-  InterviewType,
-  RecruitmentType,
-  ResultStatus,
+import {
+  ERROR_CODES,
+  type AdmissionStage,
+  type AnalysisStatus,
+  type DegreeType,
+  type GradInterviewSubtype,
+  type InterviewSummary,
+  type InterviewType,
+  type RecruitmentType,
+  type ResultStatus,
 } from '@/types/interview'
 import {
   ADMISSION_STAGE_OPTIONS,
@@ -677,6 +691,9 @@ const openMenuId = ref<number | null>(null)
 const deleteModalVisible = ref(false)
 const deleteTargetIds = ref<number[]>([])
 const deleting = ref(false)
+
+const retryOverwriteModalVisible = ref(false)
+const retryOverwriteTarget = ref<InterviewSummary | null>(null)
 
 const sceneTabs: Array<{ value: InterviewType | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -965,10 +982,30 @@ async function handleRetry(item: InterviewSummary) {
     ElMessage.success('已发起断点重试')
     await fetchList(true)
   } catch (err) {
+    if (err instanceof ApiError && err.code === ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED) {
+      retryOverwriteTarget.value = item
+      retryOverwriteModalVisible.value = true
+      return
+    }
+    if (err instanceof ApiError && err.code === ERROR_CODES.CONFLICT_STATE) {
+      await fetchList(true)
+    }
     ElMessage.error(err instanceof Error ? err.message : '重试失败')
   } finally {
     retryingId.value = null
   }
+}
+
+function confirmNavigateToDetailOverwrite() {
+  const target = retryOverwriteTarget.value
+  retryOverwriteModalVisible.value = false
+  retryOverwriteTarget.value = null
+  if (!target) return
+  router.push({
+    name: 'interview-detail',
+    params: { id: target.id },
+    query: { confirmOverwriteQa: '1' },
+  })
 }
 
 function openSingleDeleteConfirm(item: InterviewSummary) {

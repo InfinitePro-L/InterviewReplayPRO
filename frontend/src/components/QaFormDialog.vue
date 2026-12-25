@@ -131,8 +131,9 @@
           </button>
           <button
             type="button"
-            :disabled="saving"
-            class="btn-tactile-accent px-4 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
+            :disabled="saving || readonly"
+            :title="readonly ? '问答正在提取中，暂不支持编辑' : undefined"
+            class="btn-tactile-accent px-4 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             @click="handleSubmit"
           >
             {{ saving ? '保存中...' : '保存' }}
@@ -162,6 +163,7 @@ const props = defineProps<{
   interviewType?: InterviewType
   gradSubtype?: GradInterviewSubtype | null
   saving?: boolean
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -228,6 +230,7 @@ function handleClose() {
 }
 
 function handleSubmit() {
+  if (props.saving || props.readonly) return
   const q = form.question.trim()
   if (!q) {
     questionError.value = true

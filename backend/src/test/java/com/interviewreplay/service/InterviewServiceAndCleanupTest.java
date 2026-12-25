@@ -211,6 +211,19 @@ class InterviewServiceAndCleanupTest {
     }
 
     @Test
+    void interviewQueryClampsOversizedPageSizeToMax100() {
+        InterviewQuery oversized = new InterviewQuery(null, null, null, 1, 500);
+        assertThat(oversized.size()).isEqualTo(InterviewQuery.MAX_PAGE_SIZE);
+
+        InterviewQuery exactMax = new InterviewQuery(null, null, null, 1, 100);
+        assertThat(exactMax.size()).isEqualTo(100);
+
+        InterviewQuery defaultSize = new InterviewQuery(null, null, null, null, null);
+        assertThat(defaultSize.page()).isEqualTo(1);
+        assertThat(defaultSize.size()).isEqualTo(20);
+    }
+
+    @Test
     void createInterviewEnforcesCrossSceneAndSubtypeRulesAndWritesExtTable() {
         LocalDateTime time = LocalDateTime.of(2026, 5, 16, 19, 30);
 

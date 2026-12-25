@@ -35,7 +35,8 @@ public final class PipelineStateMachine {
                 AnalysisStatus.READY_FOR_EXTRACT,
                 AnalysisStatus.PROOFREAD_FAILED));
         analysisMap.put(AnalysisStatus.PROOFREAD_FAILED, EnumSet.of(
-                AnalysisStatus.PROOFREADING));
+                AnalysisStatus.PROOFREADING,
+                AnalysisStatus.READY_FOR_EXTRACT));
         analysisMap.put(AnalysisStatus.READY_FOR_EXTRACT, EnumSet.of(
                 AnalysisStatus.PROOFREADING,
                 AnalysisStatus.EXTRACTING));

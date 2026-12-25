@@ -21,9 +21,11 @@ public record InterviewQuery(
         @Positive Integer page,
         @Positive Integer size) {
 
+    public static final int MAX_PAGE_SIZE = 100;
+
     public InterviewQuery {
         page = page == null ? 1 : page;
-        size = size == null ? 20 : size;
+        size = size == null ? 20 : Math.min(size, MAX_PAGE_SIZE);
     }
 
     public InterviewQuery(

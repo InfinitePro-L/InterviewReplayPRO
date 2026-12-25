@@ -25,6 +25,7 @@ class PipelineStateMachineTest {
         assertThat(PipelineStateMachine.canTransition(AnalysisStatus.PROOFREADING, AnalysisStatus.READY_FOR_EXTRACT)).isTrue();
         assertThat(PipelineStateMachine.canTransition(AnalysisStatus.PROOFREADING, AnalysisStatus.PROOFREAD_FAILED)).isTrue();
         assertThat(PipelineStateMachine.canTransition(AnalysisStatus.PROOFREAD_FAILED, AnalysisStatus.PROOFREADING)).isTrue();
+        assertThat(PipelineStateMachine.canTransition(AnalysisStatus.PROOFREAD_FAILED, AnalysisStatus.READY_FOR_EXTRACT)).isTrue();
 
         assertThat(PipelineStateMachine.canTransition(AnalysisStatus.READY_FOR_EXTRACT, AnalysisStatus.PROOFREADING)).isTrue();
         assertThat(PipelineStateMachine.canTransition(AnalysisStatus.READY_FOR_EXTRACT, AnalysisStatus.EXTRACTING)).isTrue();

@@ -28,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Component
 @ConditionalOnProperty(prefix = "analysis.dispatcher", name = "mode", havingValue = "rocketmq")
+@ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
 @RocketMQMessageListener(
         topic = "${analysis.mq.stage2-topic:interview-analysis-stage2-topic}",
         consumerGroup = "${analysis.mq.stage2-consumer-group:interview-stage2-consumer-group}",

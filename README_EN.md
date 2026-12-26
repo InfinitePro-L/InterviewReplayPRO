@@ -30,20 +30,21 @@ Turn hour-long interview recordings into personal archives that are **accurately
 
 > Screenshots below show the Simplified Chinese UI.
 
-**Interview Review Detail · Q&A Review (Dual-Pane Audio–Transcript Sync & Floating Audio Deck)**
+**1. Interview Review Detail · Q&A Review (Dual-Pane Audio–Transcript Sync & Floating Audio Deck)**
 
 ![Interview Review Detail (Q&A)](assets/preview-detail.jpg)
 
-| Smart Summary (Overview, Core Topics & Timeline) | Archive List (3-Scene Badges, 2-Level Filters & Pagination) |
-| :---: | :---: |
-| ![Interview Review Detail (Smart Summary)](assets/preview-summary.jpg) | ![Interview Archive List](assets/preview-list.jpg) |
+**2. Interview Review Detail · Smart Summary (Overview, Core Topics & Timeline)**
 
-<details>
-<summary>Expand: 3-Scene Quick Create Modal & Multipart Direct Upload</summary>
+![Interview Review Detail (Smart Summary)](assets/preview-summary.jpg)
+
+**3. Interview Archive List (3-Scene Badges, 2-Level Filters & Pagination)**
+
+![Interview Archive List](assets/preview-list.jpg)
+
+**4. 3-Scene Quick Create Modal & Multipart Direct Upload**
 
 ![3-Scene Quick Create Modal](assets/preview-create.jpg)
-
-</details>
 
 > You can also preview the frontend locally at `http://127.0.0.1:5173/?demo` without starting the backend or middleware.
 
@@ -259,7 +260,7 @@ mvn test             # Run unit & core regression tests (all external services m
 mvn spring-boot:run
 ```
 
-On startup, Flyway automatically runs versioned migrations under `db/migration/` (`V1` baseline and `V2` multi-scene extension tables) to initialize and migrate the database. Verify the API in another terminal:
+On startup, Flyway automatically runs versioned migrations under `db/migration/` (`V1` baseline, `V2` multi-scene extension tables, and `V3` job dispatch generation) to initialize and migrate the database. Verify the API in another terminal:
 
 ```bash
 curl http://127.0.0.1:8080/api/v1/interviews

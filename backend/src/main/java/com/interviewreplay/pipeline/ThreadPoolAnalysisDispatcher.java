@@ -6,6 +6,7 @@ import com.interviewreplay.common.ErrorCode;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
+import com.interviewreplay.common.TraceContext;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
 import java.time.LocalDateTime;
@@ -266,8 +267,19 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
     }
 
     private void submitToExecutor(Long jobId, Long interviewId, JobType jobType, boolean resumeAsrPolling) {
+        String traceId = TraceContext.current();
         try {
-            analysisTaskExecutor.execute(() -> runTask(jobId, jobType, resumeAsrPolling));
+            analysisTaskExecutor.execute(() -> {
+                String previous = TraceContext.current();
+                if (traceId != null) {
+                    TraceContext.set(traceId);
+                }
+                try {
+                    runTask(jobId, jobType, resumeAsrPolling);
+                } finally {
+                    TraceContext.restore(previous);
+                }
+            });
         } catch (RejectedExecutionException ex) {
             handleRejectedExecution(jobId, interviewId, jobType, ex);
         }

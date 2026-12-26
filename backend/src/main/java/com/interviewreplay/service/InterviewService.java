@@ -29,6 +29,7 @@ import com.interviewreplay.entity.dto.PageResult;
 import com.interviewreplay.entity.dto.UpdateInterviewRequest;
 import com.interviewreplay.mapper.GradInterviewExtMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
+import com.interviewreplay.security.UserContext;
 import com.interviewreplay.mapper.JobInterviewExtMapper;
 import java.util.Collections;
 import java.util.HashMap;
@@ -75,7 +76,7 @@ public class InterviewService {
 
         IPage<InterviewRecord> page = interviewRecordMapper.selectInterviewPage(
                 new Page<>(effective.page(), effective.size()),
-                DEFAULT_USER_ID,
+                UserContext.currentUserId(),
                 trimmedKeyword,
                 effective.interviewType(),
                 effective.resultStatus(),
@@ -174,7 +175,7 @@ public class InterviewService {
         }
 
         InterviewRecord record = new InterviewRecord();
-        record.setUserId(DEFAULT_USER_ID);
+        record.setUserId(UserContext.currentUserId());
         record.setCompany(mirrorCompany);
         record.setPosition(mirrorPosition);
         record.setRoundName(roundName);
@@ -401,6 +402,10 @@ public class InterviewService {
                         .eq(InterviewRecord::getDeleted, false));
         if (record == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        Long ownerId = record.getUserId();
+        if (ownerId != null && ownerId != UserContext.currentUserId()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         return record;
     }

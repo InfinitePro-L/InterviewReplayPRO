@@ -1,6 +1,6 @@
 package com.interviewreplay.service;
 
-import com.aliyun.oss.OSSException;
+import com.interviewreplay.integration.storage.StorageErrors;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
@@ -167,8 +167,8 @@ public class MultipartAudioUploadService {
                 List<UploadedPartInfo> uploadedParts = audioStorageService.listUploadedParts(
                         active.getObjectKey(), active.getUploadId());
                 return toInitResponse(active, true, uploadedParts);
-            } catch (OSSException ex) {
-                if (isNoSuchUpload(ex)) {
+            } catch (RuntimeException ex) {
+                if (StorageErrors.isNoSuchUpload(ex)) {
                     stateChanged = true;
                     // F1: OSS uploadId disappeared — probe whether a late merge actually created the object
                     if (audioStorageService.doesObjectExist(active.getObjectKey())) {
@@ -404,8 +404,8 @@ public class MultipartAudioUploadService {
             List<UploadedPartInfo> uploadedParts = audioStorageService.listUploadedParts(
                     session.getObjectKey(), uploadId);
             validatedParts = validateParts(session, uploadedParts);
-        } catch (OSSException ex) {
-            if (isNoSuchUpload(ex)) {
+        } catch (RuntimeException ex) {
+            if (StorageErrors.isNoSuchUpload(ex)) {
                 boolean exists;
                 try {
                     exists = audioStorageService.doesObjectExist(session.getObjectKey());
@@ -576,8 +576,8 @@ public class MultipartAudioUploadService {
 
         try {
             audioStorageService.listUploadedParts(session.getObjectKey(), session.getUploadId());
-        } catch (OSSException ex) {
-            if (isNoSuchUpload(ex)) {
+        } catch (RuntimeException ex) {
+            if (StorageErrors.isNoSuchUpload(ex)) {
                 if (audioStorageService.doesObjectExist(session.getObjectKey())) {
                     return recoverConfirmedMergedObject(session);
                 }
@@ -980,10 +980,6 @@ public class MultipartAudioUploadService {
         } catch (RuntimeException ex) {
             log.warn("Best-effort deleteIfExists failed for objectKey={}: {}", objectKey, ex.getMessage());
         }
-    }
-
-    private boolean isNoSuchUpload(OSSException ex) {
-        return ex != null && "NoSuchUpload".equals(ex.getErrorCode());
     }
 
     private void safeAbortMultipartUpload(String objectKey, String uploadId) {

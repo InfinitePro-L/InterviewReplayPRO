@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.interviewreplay.config.DashScopeProperties;
 import com.interviewreplay.integration.ExternalApiException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.concurrent.TimeoutException;
 
 @Service
+@ConditionalOnProperty(name = "interview-replay.asr.type", havingValue = "dashscope", matchIfMissing = true)
 public class DashScopeParaformerClient implements AsrClient {
     private final DashScopeProperties properties;
     private final ObjectMapper json;

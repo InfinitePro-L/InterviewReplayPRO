@@ -24,6 +24,7 @@ import org.springframework.stereotype.Component;
  *   a newer execution version registered on the same JVM.
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class JobLeaseHeartbeatManager {
 
     private static final Logger log = LoggerFactory.getLogger(JobLeaseHeartbeatManager.class);

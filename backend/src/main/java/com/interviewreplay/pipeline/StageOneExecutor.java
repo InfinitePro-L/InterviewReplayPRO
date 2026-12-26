@@ -1,12 +1,12 @@
 package com.interviewreplay.pipeline;
 
-import com.aliyun.oss.OSSException;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.SegmentStatus;
+import com.interviewreplay.service.InterviewCacheService;
 import com.interviewreplay.service.TranscriptService;
 import com.interviewreplay.config.OssProperties;
 import com.interviewreplay.entity.AnalysisJob;
@@ -24,6 +24,7 @@ import com.interviewreplay.integration.media.AudioPreprocessor;
 import com.interviewreplay.integration.media.AudioProcessResult;
 import com.interviewreplay.integration.storage.AudioStorageService;
 import com.interviewreplay.integration.storage.PresignedUrlResult;
+import com.interviewreplay.integration.storage.StorageErrors;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -49,6 +50,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Stops at READY_FOR_EXTRACT for user review.
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class StageOneExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(StageOneExecutor.class);
@@ -68,6 +70,9 @@ public class StageOneExecutor {
     private final TransactionTemplate readOnlyTransactionTemplate;
     private final ContentDedupLockService dedupLockService;
     private final JobLeaseHeartbeatManager heartbeatManager;
+
+    @Autowired(required = false)
+    private InterviewCacheService cache;
 
     private volatile long asrPollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
     private volatile int asrMaxPollAttempts = DEFAULT_MAX_POLL_ATTEMPTS;
@@ -329,8 +334,8 @@ public class StageOneExecutor {
         String newNormalizedKey = "interviews/" + targetInterviewId + "/normalized/" + UUID.randomUUID() + ".mp3";
         try {
             audioStorageService.copyObject(source.getNormalizedAudioKey(), newNormalizedKey);
-        } catch (OSSException ex) {
-            if ("NoSuchKey".equals(ex.getErrorCode())) {
+        } catch (RuntimeException ex) {
+            if (StorageErrors.isNoSuchKey(ex)) {
                 log.warn("Dedup source OSS object missing (NoSuchKey): sourceInterviewId={}, key={}, falling back",
                         source.getId(), source.getNormalizedAudioKey());
                 return ReuseResult.of(ReuseOutcome.FALLBACK);
@@ -362,6 +367,7 @@ public class StageOneExecutor {
                     return ReuseResult.of(ReuseOutcome.CANCELLED);
                 }
                 normalizedKeyCommitted = true;
+                evictTranscriptCache(targetInterviewId);
                 log.info("Content dedup hit (Tier 1 full reuse): targetInterviewId={}, sourceInterviewId={}, jobId={}",
                         targetInterviewId, source.getId(), jobId);
                 return ReuseResult.of(ReuseOutcome.COMPLETED_DIRECTLY);
@@ -386,6 +392,7 @@ public class StageOneExecutor {
                     return ReuseResult.of(ReuseOutcome.CANCELLED);
                 }
                 normalizedKeyCommitted = true;
+                evictTranscriptCache(targetInterviewId);
                 log.info("Content dedup hit (Tier 2 raw restore for LLM proofread): targetInterviewId={}, sourceInterviewId={}, jobId={}",
                         targetInterviewId, source.getId(), jobId);
                 return ReuseResult.of(ReuseOutcome.NEEDS_PROOFREAD);
@@ -845,6 +852,7 @@ public class StageOneExecutor {
             cancelOnlyIfInterviewDeleted(interviewId, jobId);
             return false;
         }
+        evictTranscriptCache(interviewId);
         return true;
     }
 
@@ -952,6 +960,14 @@ public class StageOneExecutor {
         }));
         if (!applied) {
             cancelOnlyIfInterviewDeleted(interviewId, jobId);
+        } else {
+            evictTranscriptCache(interviewId);
+        }
+    }
+
+    private void evictTranscriptCache(Long interviewId) {
+        if (cache != null) {
+            cache.evict(InterviewCacheService.transcriptKey(interviewId));
         }
     }
 

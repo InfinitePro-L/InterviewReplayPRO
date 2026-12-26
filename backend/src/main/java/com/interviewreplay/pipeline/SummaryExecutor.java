@@ -14,6 +14,7 @@ import com.interviewreplay.integration.llm.DeepSeekLlmClient;
 import com.interviewreplay.integration.llm.LlmClient;
 import com.interviewreplay.integration.llm.SummaryGenerateResult;
 import com.interviewreplay.integration.llm.TranscriptPromptLine;
+import com.interviewreplay.service.InterviewCacheService;
 import com.interviewreplay.service.TranscriptService;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -37,6 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * and guarantees active_job_id / GENERATING state always terminates cleanly.
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class SummaryExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(SummaryExecutor.class);
@@ -52,6 +54,9 @@ public class SummaryExecutor {
     private final TransactionTemplate transactionTemplate;
     private final TransactionTemplate readOnlyTransactionTemplate;
     private final JobLeaseHeartbeatManager heartbeatManager;
+
+    @Autowired(required = false)
+    private InterviewCacheService cache;
 
     public SummaryExecutor(
             PipelineStore store,
@@ -221,6 +226,9 @@ public class SummaryExecutor {
                 if (!replaced) {
                     status.setRollbackOnly();
                     return CommitOutcome.LOST_OWNERSHIP;
+                }
+                if (cache != null) {
+                    cache.evict(InterviewCacheService.summaryKey(interviewId));
                 }
                 return CommitOutcome.COMMITTED;
             });
@@ -446,6 +454,10 @@ public class SummaryExecutor {
             // Isolated failure: ONLY update interview_summary; NEVER touch interview_record.analysis_status.
             store.markSummaryFailedIfActiveJob(interviewId, jobId, message);
         });
+        // 失败状态同样要失效缓存，否则前端轮询会一直读到缓存里的 GENERATING
+        if (cache != null) {
+            cache.evict(InterviewCacheService.summaryKey(interviewId));
+        }
     }
 
     private boolean shouldAbort(Long interviewId, Long jobId, Integer expectedVersion) {

@@ -7,6 +7,7 @@ import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.common.MqSendStatus;
+import com.interviewreplay.common.TraceContext;
 import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
@@ -254,7 +255,7 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
         int effectiveGeneration = Math.max(1, dispatchGeneration);
         String topic = resolveTopic(jobType);
         AnalysisJobMessage payload = new AnalysisJobMessage(
-                jobId, interviewId, jobType, resumeAsrPolling, effectiveGeneration);
+                jobId, interviewId, jobType, resumeAsrPolling, effectiveGeneration, TraceContext.current());
         Message<AnalysisJobMessage> message = MessageBuilder.withPayload(payload)
                 .setHeader(RocketMQHeaders.KEYS, String.valueOf(jobId))
                 .build();

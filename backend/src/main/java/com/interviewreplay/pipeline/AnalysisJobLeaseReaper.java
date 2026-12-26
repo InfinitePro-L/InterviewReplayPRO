@@ -27,6 +27,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Component
 @ConditionalOnProperty(prefix = "analysis.dispatcher", name = "mode", havingValue = "rocketmq")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class AnalysisJobLeaseReaper {
 
     private static final Logger log = LoggerFactory.getLogger(AnalysisJobLeaseReaper.class);

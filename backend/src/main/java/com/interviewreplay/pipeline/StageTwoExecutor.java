@@ -7,6 +7,7 @@ import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.MasteryStatus;
 import com.interviewreplay.common.QaSource;
+import com.interviewreplay.service.InterviewCacheService;
 import com.interviewreplay.service.TranscriptService;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
@@ -35,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * in a single DB transaction (preserving old QAs and user notes on any failure).
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class StageTwoExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(StageTwoExecutor.class);
@@ -45,6 +47,9 @@ public class StageTwoExecutor {
     private final LlmClient llmClient;
     private final TransactionTemplate transactionTemplate;
     private final JobLeaseHeartbeatManager heartbeatManager;
+
+    @Autowired(required = false)
+    private InterviewCacheService cache;
 
     public StageTwoExecutor(
             PipelineStore store,
@@ -157,6 +162,9 @@ public class StageTwoExecutor {
             }));
             if (!replaced && store.isInterviewDeleted(interviewId)) {
                 store.markJobCancelled(jobId, LocalDateTime.now());
+            }
+            if (replaced && cache != null) {
+                cache.evict(InterviewCacheService.qasKey(interviewId));
             }
         } catch (Exception ex) {
             if (rethrowRetryable && PipelineExceptionClassifier.isRetryable(ex)) {

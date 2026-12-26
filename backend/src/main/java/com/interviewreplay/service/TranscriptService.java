@@ -2,6 +2,7 @@ package com.interviewreplay.service;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.ErrorCode;
@@ -20,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,10 +29,15 @@ import org.springframework.transaction.annotation.Transactional;
 public class TranscriptService {
     private static final String JACKSON_TYPE_HANDLER_MAPPING =
             "typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler";
+    private static final TypeReference<TranscriptView> TRANSCRIPT_VIEW_TYPE = new TypeReference<>() {
+    };
 
     private final InterviewService interviewService;
     private final InterviewRecordMapper interviewRecordMapper;
     private final TranscriptSegmentMapper transcriptSegmentMapper;
+
+    @Autowired(required = false)
+    private InterviewCacheService cache;
 
     public TranscriptService(
             InterviewService interviewService,
@@ -70,6 +77,17 @@ public class TranscriptService {
     }
 
     public TranscriptView getTranscript(Long interviewId) {
+        if (cache != null) {
+            return cache.getOrLoad(
+                    InterviewCacheService.transcriptKey(interviewId),
+                    TRANSCRIPT_VIEW_TYPE,
+                    () -> loadTranscript(interviewId),
+                    view -> view.segments() == null || view.segments().isEmpty());
+        }
+        return loadTranscript(interviewId);
+    }
+
+    private TranscriptView loadTranscript(Long interviewId) {
         InterviewRecord record = interviewService.requireActiveInterview(interviewId);
         List<TranscriptSegment> segments = transcriptSegmentMapper.selectList(
                 Wrappers.<TranscriptSegment>lambdaQuery()
@@ -138,6 +156,9 @@ public class TranscriptService {
         }
 
         int newVersion = currentVersion + 1;
+        if (cache != null) {
+            cache.evict(InterviewCacheService.transcriptKey(interviewId));
+        }
         return new TranscriptSaved(
                 newVersion,
                 qaSourceVersion,

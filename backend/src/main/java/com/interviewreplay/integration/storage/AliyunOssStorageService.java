@@ -19,6 +19,7 @@ import com.aliyun.oss.model.PartSummary;
 import com.interviewreplay.config.OssProperties;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 @Service
+@ConditionalOnProperty(name = "interview-replay.storage.type", havingValue = "oss", matchIfMissing = true)
 public class AliyunOssStorageService implements AudioStorageService {
     private final OssProperties properties;
     private OSS client;

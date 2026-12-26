@@ -2,8 +2,10 @@ package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobType;
+import com.interviewreplay.common.TraceContext;
 import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.config.AnalysisRecoveryProperties;
+import com.interviewreplay.config.PipelineMetrics;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
 import java.time.LocalDateTime;
@@ -42,6 +44,9 @@ public class StageTwoMqConsumer
     private final AnalysisMqProperties mqProperties;
     private final AnalysisRecoveryProperties recoveryProperties;
     private final TransactionTemplate transactionTemplate;
+
+    @Autowired(required = false)
+    private PipelineMetrics metrics;
 
     public StageTwoMqConsumer(
             PipelineStore store,
@@ -97,6 +102,32 @@ public class StageTwoMqConsumer
             log.warn("StageTwoMqConsumer received invalid empty message; ignoring");
             return;
         }
+        String previous = TraceContext.current();
+        if (message.getTraceId() != null && !message.getTraceId().isBlank()) {
+            TraceContext.set(message.getTraceId());
+        } else if (previous == null) {
+            TraceContext.start(null);
+        }
+        JobType metricType = message.getJobType() != null ? message.getJobType() : JobType.EXTRACT_QA;
+        long startNanos = System.nanoTime();
+        String outcome = "succeeded";
+        try {
+            outcome = handleMessage(message);
+        } catch (RetryablePipelineException ex) {
+            outcome = "retryable";
+            throw ex;
+        } catch (RuntimeException ex) {
+            outcome = "failed";
+            throw ex;
+        } finally {
+            if (metrics != null) {
+                metrics.jobFinished(metricType, outcome, (System.nanoTime() - startNanos) / 1_000_000L);
+            }
+            TraceContext.restore(previous);
+        }
+    }
+
+    private String handleMessage(AnalysisJobMessage message) {
         Long jobId = message.getJobId();
         JobType jobType = message.getJobType();
         if (jobType == null) {
@@ -116,7 +147,7 @@ public class StageTwoMqConsumer
         if (expectedVersion == null) {
             log.info("StageTwoMqConsumer skipped jobId={} (gen={}, already claimed, stale generation, or terminal)",
                     jobId, expectedGeneration);
-            return;
+            return "skipped";
         }
 
         try {
@@ -128,6 +159,7 @@ public class StageTwoMqConsumer
             } else {
                 stageTwoExecutor.executeExtractQa(jobId, true, expectedVersion);
             }
+            return "succeeded";
         } catch (RetryablePipelineException ex) {
             boolean released = store.releaseRunningJobToQueued(jobId, expectedVersion, ex.getMessage());
             log.warn("StageTwoMqConsumer retryable error on jobId={}, version={}, releasedToQueued={}: {}",
@@ -141,6 +173,7 @@ public class StageTwoMqConsumer
                 throw new RetryablePipelineException(ex.getMessage(), ex);
             }
             markNonRetryableFailure(jobId, expectedVersion, message.getInterviewId(), jobType, ex);
+            return "failed";
         }
     }
 

@@ -4,6 +4,8 @@ import org.springframework.http.HttpStatus;
 
 public enum ErrorCode {
     INVALID_ARGUMENT(40001, HttpStatus.BAD_REQUEST, "请求参数有误"),
+    UNAUTHORIZED(40101, HttpStatus.UNAUTHORIZED, "未登录或登录已过期"),
+    FORBIDDEN(40301, HttpStatus.FORBIDDEN, "无权访问该资源"),
     NOT_FOUND(40401, HttpStatus.NOT_FOUND, "记录不存在或已删除"),
     INVALID_STATE(40901, HttpStatus.CONFLICT, "当前状态不允许此操作"),
     OVERWRITE_CONFIRMATION_REQUIRED(40902, HttpStatus.CONFLICT, "请确认覆盖已人工修改的问答"),

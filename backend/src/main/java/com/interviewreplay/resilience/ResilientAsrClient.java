@@ -3,8 +3,8 @@ package com.interviewreplay.resilience;
 import com.interviewreplay.config.AnalysisRateLimitProperties;
 import com.interviewreplay.integration.asr.AsrClient;
 import com.interviewreplay.integration.asr.AsrTaskResult;
-import com.interviewreplay.integration.asr.DashScopeParaformerClient;
 import com.interviewreplay.pipeline.PipelineExceptionClassifier;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Primary;
@@ -32,11 +32,15 @@ public class ResilientAsrClient implements AsrClient {
 
     @Autowired
     public ResilientAsrClient(
-            DashScopeParaformerClient delegate,
+            List<AsrClient> delegates,
             TokenBucketRateLimiter rateLimiter,
             AnalysisRateLimitProperties rateLimitProperties,
             ExponentialBackoffExecutor backoffExecutor) {
-        this((AsrClient) delegate, rateLimiter, rateLimitProperties, backoffExecutor, Thread::sleep);
+        this(delegates.stream()
+                        .filter(d -> !(d instanceof ResilientAsrClient))
+                        .findFirst()
+                        .orElseThrow(() -> new IllegalStateException("没有可用的 ASR 客户端实现")),
+                rateLimiter, rateLimitProperties, backoffExecutor, Thread::sleep);
     }
 
     public ResilientAsrClient(

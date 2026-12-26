@@ -1,5 +1,6 @@
 package com.interviewreplay.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.ErrorCode;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -41,6 +43,8 @@ public class SummaryService {
     private static final int MAX_OVERVIEW_LENGTH = 1000;
     private static final int MAX_CHAPTER_TITLE_LENGTH = 128;
     private static final int MAX_CHAPTER_SUMMARY_LENGTH = 500;
+    private static final TypeReference<SmartSummaryView> SMART_SUMMARY_VIEW_TYPE = new TypeReference<>() {
+    };
     private static final Set<AnalysisStatus> SUMMARY_ALLOWED_INTERVIEW_STATUSES = EnumSet.of(
             AnalysisStatus.READY_FOR_EXTRACT,
             AnalysisStatus.EXTRACTING,
@@ -50,6 +54,9 @@ public class SummaryService {
     private final PipelineStore store;
     private final AnalysisDispatcher analysisDispatcher;
     private final TransactionTemplate transactionTemplate;
+
+    @Autowired(required = false)
+    private InterviewCacheService cache;
 
     public SummaryService(
             PipelineStore store,
@@ -64,6 +71,17 @@ public class SummaryService {
     }
 
     public SmartSummaryView getSummary(Long interviewId) {
+        if (cache != null) {
+            return cache.getOrLoad(
+                    InterviewCacheService.summaryKey(interviewId),
+                    SMART_SUMMARY_VIEW_TYPE,
+                    () -> loadSummary(interviewId),
+                    view -> view.content() == null);
+        }
+        return loadSummary(interviewId);
+    }
+
+    private SmartSummaryView loadSummary(Long interviewId) {
         InterviewRecord record = requireActiveInterview(interviewId);
         InterviewSummary summary = store.findSummaryByInterviewId(interviewId);
         return toView(record, summary);
@@ -160,6 +178,9 @@ public class SummaryService {
 
         // Transaction has committed and released its DB connection; dispatch asynchronously.
         analysisDispatcher.dispatchSummaryJob(plan.jobIdToDispatch(), interviewId);
+        if (cache != null) {
+            cache.evict(InterviewCacheService.summaryKey(interviewId));
+        }
         return new GenerateSummaryResponse(plan.jobIdToDispatch(), SummaryStatus.GENERATING, false, false, null);
     }
 
@@ -167,7 +188,7 @@ public class SummaryService {
         if (request == null || request.expectedSummaryVersion() == null) {
             throw new BusinessException(ErrorCode.INVALID_ARGUMENT, "缺少摘要版本号 expectedSummaryVersion");
         }
-        return transactionTemplate.execute(txStatus -> {
+        SmartSummaryView view = transactionTemplate.execute(txStatus -> {
             // Global parent-first lock order: lock active interview_record FOR UPDATE before summary row.
             InterviewRecord record = requireLockedActiveInterview(interviewId);
             InterviewSummary summary = store.lockOrInitSummary(interviewId);
@@ -195,6 +216,10 @@ public class SummaryService {
             InterviewSummary refreshed = store.findSummaryByInterviewId(interviewId);
             return toView(record, refreshed);
         });
+        if (cache != null) {
+            cache.evict(InterviewCacheService.summaryKey(interviewId));
+        }
+        return view;
     }
 
     private SummaryContent applyManualUpdates(SummaryContent existing, UpdateSummaryRequest request) {

@@ -35,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   multi-instance deployments stay safe.
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class AnalysisRecoveryRunner implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(AnalysisRecoveryRunner.class);

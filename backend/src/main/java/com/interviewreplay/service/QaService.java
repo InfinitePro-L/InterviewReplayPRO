@@ -2,6 +2,7 @@ package com.interviewreplay.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.ErrorCode;
@@ -20,15 +21,22 @@ import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
 import com.interviewreplay.mapper.TranscriptSegmentMapper;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class QaService {
+    private static final TypeReference<QaList> QA_LIST_TYPE = new TypeReference<>() {
+    };
+
     private final InterviewService interviewService;
     private final InterviewRecordMapper interviewRecordMapper;
     private final InterviewQaMapper interviewQaMapper;
     private final TranscriptSegmentMapper transcriptSegmentMapper;
+
+    @Autowired(required = false)
+    private InterviewCacheService cache;
 
     public QaService(
             InterviewService interviewService,
@@ -42,6 +50,21 @@ public class QaService {
     }
 
     public QaList listQas(Long interviewId, QaFilter filter) {
+        boolean unfiltered = filter == null
+                || (filter.category() == null
+                        && !Boolean.TRUE.equals(filter.starredOnly())
+                        && filter.masteryStatus() == null);
+        if (unfiltered && cache != null) {
+            return cache.getOrLoad(
+                    InterviewCacheService.qasKey(interviewId),
+                    QA_LIST_TYPE,
+                    () -> loadQas(interviewId, null),
+                    list -> list.items().isEmpty());
+        }
+        return loadQas(interviewId, filter);
+    }
+
+    private QaList loadQas(Long interviewId, QaFilter filter) {
         InterviewRecord record = interviewService.requireActiveInterview(interviewId);
 
         LambdaQueryWrapper<InterviewQa> wrapper = Wrappers.<InterviewQa>lambdaQuery()
@@ -114,6 +137,9 @@ public class QaService {
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "新增问答失败，请重试");
         }
         syncQaCountAndMarkManuallyModified(interviewId);
+        if (cache != null) {
+            cache.evict(InterviewCacheService.qasKey(interviewId));
+        }
         return toQaItem(qa);
     }
 
@@ -166,6 +192,9 @@ public class QaService {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         markManuallyModified(interviewId);
+        if (cache != null) {
+            cache.evict(InterviewCacheService.qasKey(interviewId));
+        }
         return toQaItem(qa);
     }
 
@@ -182,6 +211,9 @@ public class QaService {
         }
 
         int qaCount = syncQaCountAndMarkManuallyModified(interviewId);
+        if (cache != null) {
+            cache.evict(InterviewCacheService.qasKey(interviewId));
+        }
         return new QaDeleted(true, qaCount);
     }
 

@@ -16,10 +16,13 @@ import org.springframework.web.servlet.HandlerInterceptor;
 @Component
 public class IngressRateLimitInterceptor implements HandlerInterceptor {
 
-    private static final String SINGLE_USER_ID = "1";
+    private static final String DEFAULT_USER_ID = "1";
 
     private final TokenBucketRateLimiter rateLimiter;
     private final AnalysisRateLimitProperties properties;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.interviewreplay.config.PipelineMetrics metrics;
 
     public IngressRateLimitInterceptor(
             TokenBucketRateLimiter rateLimiter,
@@ -38,22 +41,38 @@ public class IngressRateLimitInterceptor implements HandlerInterceptor {
             return true;
         }
         AnalysisRateLimitProperties.Ingress ingress = properties.getIngress();
+        String userId = resolveUserId(request);
         String key;
         double capacity;
         double refillRate;
         if (annotation.bucket() == IngressRateLimit.Bucket.UPLOAD_SIGN) {
-            key = properties.getKeyPrefix() + ":ingress:upload:user:" + SINGLE_USER_ID;
+            key = properties.getKeyPrefix() + ":ingress:upload:user:" + userId;
             capacity = ingress.getUploadCapacity();
             refillRate = ingress.getUploadRefillTokensPerSecond();
         } else {
-            key = properties.getKeyPrefix() + ":ingress:user:" + SINGLE_USER_ID;
+            key = properties.getKeyPrefix() + ":ingress:user:" + userId;
             capacity = ingress.getCapacity();
             refillRate = ingress.getRefillTokensPerSecond();
         }
         boolean allowed = rateLimiter.tryAcquire(key, capacity, refillRate);
         if (!allowed) {
+            if (metrics != null) {
+                metrics.rateLimitRejected("ingress");
+            }
             throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
         }
         return true;
+    }
+
+    private static String resolveUserId(HttpServletRequest request) {
+        Long ctxUser = com.interviewreplay.security.UserContext.get();
+        if (ctxUser != null) {
+            return String.valueOf(ctxUser);
+        }
+        String header = request.getHeader("X-User-Id");
+        if (header != null && header.matches("\\d{1,19}")) {
+            return header;
+        }
+        return DEFAULT_USER_ID;
     }
 }

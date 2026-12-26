@@ -22,6 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Component
 @ConditionalOnProperty(prefix = "analysis.dispatcher", name = "mode", havingValue = "rocketmq")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class AnalysisDlqConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(AnalysisDlqConsumer.class);
@@ -104,6 +105,7 @@ public class AnalysisDlqConsumer {
 
     @Component
     @ConditionalOnProperty(prefix = "analysis.dispatcher", name = "mode", havingValue = "rocketmq")
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
     @RocketMQMessageListener(
             topic = "%DLQ%${analysis.mq.stage1-consumer-group:interview-stage1-consumer-group}",
             consumerGroup = "${analysis.mq.stage1-consumer-group:interview-stage1-consumer-group}-dlq-handler")
@@ -123,6 +125,7 @@ public class AnalysisDlqConsumer {
 
     @Component
     @ConditionalOnProperty(prefix = "analysis.dispatcher", name = "mode", havingValue = "rocketmq")
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "interview-replay.worker", name = "enabled", havingValue = "true", matchIfMissing = true)
     @RocketMQMessageListener(
             topic = "%DLQ%${analysis.mq.stage2-consumer-group:interview-stage2-consumer-group}",
             consumerGroup = "${analysis.mq.stage2-consumer-group:interview-stage2-consumer-group}-dlq-handler")

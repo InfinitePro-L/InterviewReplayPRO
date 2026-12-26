@@ -85,6 +85,17 @@
             </svg>
             <span>新建面试</span>
           </button>
+
+          <el-dropdown v-if="!staticDemoBuild && currentUser" trigger="click" @command="handleUserCommand">
+            <span class="flex cursor-pointer items-center gap-1 text-sm text-slate-600">
+              {{ currentUser.nickname || currentUser.username }}
+            </span>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </div>
     </header>
@@ -643,6 +654,8 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { ApiError } from '@/api/http'
 import { interviewApi, isDemoMode, isStaticDemoBuild, setDemoMode } from '@/api/interviews'
+import { authApi } from '@/api/auth'
+import { clearAuth, getStoredUser } from '@/utils/authToken'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import CreateInterviewDialog from '@/components/CreateInterviewDialog.vue'
 import {
@@ -674,6 +687,15 @@ const router = useRouter()
 
 const staticDemoBuild = isStaticDemoBuild()
 const demoActive = ref(isDemoMode())
+const currentUser = ref(getStoredUser())
+
+function handleUserCommand(command: string) {
+  if (command === 'logout') {
+    authApi.logout()
+    clearAuth()
+    router.replace('/login')
+  }
+}
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const items = ref<InterviewSummary[]>([])

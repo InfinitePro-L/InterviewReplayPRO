@@ -1,4 +1,5 @@
 import type { ApiResponse } from '@/types/interview'
+import { clearAuth, getToken } from '@/utils/authToken'
 
 export class ApiError extends Error {
   code: number
@@ -9,6 +10,20 @@ export class ApiError extends Error {
     this.name = 'ApiError'
     this.code = code
     this.httpStatus = httpStatus
+  }
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+function handleUnauthorized(status: number): void {
+  if (status === 401) {
+    clearAuth()
+    if (!window.location.pathname.endsWith('/login')) {
+      window.location.href = '/login'
+    }
   }
 }
 
@@ -39,9 +54,14 @@ export async function requestJson<T>(
     ...rest,
     headers: {
       ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...authHeaders(),
       ...headers,
     },
   })
+
+  if (response.status === 401) {
+    handleUnauthorized(401)
+  }
 
   let payload: ApiResponse<T> | null = null
   try {
@@ -78,6 +98,10 @@ export function uploadFormDataWithProgress<T>(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', buildUrl(path))
+    const token = getToken()
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    }
 
     xhr.upload.addEventListener('progress', (event) => {
       if (!onProgress || !event.lengthComputable || event.total <= 0) return
@@ -91,6 +115,9 @@ export function uploadFormDataWithProgress<T>(
 
     xhr.addEventListener('load', () => {
       const ok = xhr.status >= 200 && xhr.status < 300
+      if (xhr.status === 401) {
+        handleUnauthorized(401)
+      }
       let payload: ApiResponse<T> | null = null
       try {
         payload = JSON.parse(xhr.responseText) as ApiResponse<T>
@@ -130,7 +157,10 @@ export function uploadFormDataWithProgress<T>(
 }
 
 export async function downloadBlob(path: string, fallbackFilename: string): Promise<void> {
-  const response = await fetch(buildUrl(path), { method: 'GET' })
+  const response = await fetch(buildUrl(path), { method: 'GET', headers: { ...authHeaders() } })
+  if (response.status === 401) {
+    handleUnauthorized(401)
+  }
   if (!response.ok) {
     throw new ApiError(response.status * 100, `导出失败 (HTTP ${response.status})`, response.status)
   }

@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.redisson.Redisson;
+import org.redisson.api.RMap;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.RedisException;
@@ -106,18 +107,36 @@ class RedisLuaTokenBucketRateLimiterIntegrationTest {
             assertThat(allowed.get()).isEqualTo(capacity);
             assertThat(client.getKeys().remainTimeToLive(key)).isGreaterThan(0L);
 
-            // Refill check on a separate bucket with refill=2.0 tokens/sec
+            // Refill check on a separate bucket with refill=2.0 tokens/sec.
+            // Wait against Redis server TIME (not JVM monotonic sleep alone) so host/VM
+            // wall-clock backward steps cannot cause false refill failures.
             String refillKey = "rl:test:refill:" + UUID.randomUUID();
             try {
                 assertThat(limiter.tryAcquire(refillKey, 2, 2.0)).isTrue();
                 assertThat(limiter.tryAcquire(refillKey, 2, 2.0)).isTrue();
                 assertThat(limiter.tryAcquire(refillKey, 2, 2.0)).isFalse();
 
-                Thread.sleep(1_150L);
-
-                assertThat(limiter.tryAcquire(refillKey, 2, 2.0)).isTrue();
-                assertThat(limiter.tryAcquire(refillKey, 2, 2.0)).isTrue();
-                assertThat(limiter.tryAcquire(refillKey, 2, 2.0)).isFalse();
+                long baselineMs = readLastRefillMs(client, refillKey);
+                boolean refillVerified = false;
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    awaitRedisTimeAdvance(client, baselineMs, 1_100L, 15_000L);
+                    boolean first = limiter.tryAcquire(refillKey, 2, 2.0);
+                    long afterFirstMs = readLastRefillMs(client, refillKey);
+                    if (afterFirstMs - baselineMs < 1_000L) {
+                        // Redis wall clock stepped backwards during the RPC gap; drain any partial token and re-wait.
+                        while (limiter.tryAcquire(refillKey, 2, 2.0)) {
+                            // drain partial refill before restarting full-window observation
+                        }
+                        baselineMs = readLastRefillMs(client, refillKey);
+                        continue;
+                    }
+                    assertThat(first).isTrue();
+                    assertThat(limiter.tryAcquire(refillKey, 2, 2.0)).isTrue();
+                    assertThat(limiter.tryAcquire(refillKey, 2, 2.0)).isFalse();
+                    refillVerified = true;
+                    break;
+                }
+                assertThat(refillVerified).isTrue();
             } finally {
                 client.getKeys().delete(refillKey);
             }
@@ -126,5 +145,35 @@ class RedisLuaTokenBucketRateLimiterIntegrationTest {
             pool.shutdownNow();
             client.shutdown();
         }
+    }
+
+    private static long readRedisTimeMs(RedissonClient client) {
+        Long nowMs = client.getScript(StringCodec.INSTANCE).eval(
+                RScript.Mode.READ_ONLY,
+                "local t = redis.call('TIME'); return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)",
+                RScript.ReturnType.INTEGER);
+        assertThat(nowMs).isNotNull();
+        return nowMs;
+    }
+
+    private static long readLastRefillMs(RedissonClient client, String key) {
+        RMap<String, String> map = client.getMap(key, StringCodec.INSTANCE);
+        String raw = map.get("last_refill_ms");
+        assertThat(raw).isNotBlank();
+        return Long.parseLong(raw);
+    }
+
+    private static void awaitRedisTimeAdvance(
+            RedissonClient client, long baselineMs, long minAdvanceMs, long maxWaitMs) throws InterruptedException {
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMs);
+        while (System.nanoTime() < deadlineNs) {
+            long redisNowMs = readRedisTimeMs(client);
+            if (redisNowMs - baselineMs >= minAdvanceMs) {
+                return;
+            }
+            Thread.sleep(50L);
+        }
+        throw new AssertionError("Timed out waiting for Redis TIME to advance by " + minAdvanceMs
+                + "ms past baselineMs=" + baselineMs);
     }
 }

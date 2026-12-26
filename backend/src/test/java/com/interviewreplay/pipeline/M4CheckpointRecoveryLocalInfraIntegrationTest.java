@@ -494,9 +494,9 @@ class M4CheckpointRecoveryLocalInfraIntegrationTest {
     }
 
     private AnalysisJob awaitJobTerminal(Long jobId, Duration timeout) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeout.toMillis();
+        long deadlineNs = System.nanoTime() + timeout.toNanos();
         AnalysisJob latest = null;
-        while (System.currentTimeMillis() < deadline) {
+        while (System.nanoTime() < deadlineNs) {
             latest = analysisJobMapper.selectById(jobId);
             if (latest != null && PipelineStateMachine.isTerminal(latest.getStatus())) {
                 return latest;

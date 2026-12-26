@@ -359,8 +359,8 @@ class StageOneDedupLocalInfraIntegrationTest {
     }
 
     private void waitUntilAllJobsTerminal(List<Long> jobIds, long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
+        long deadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadlineNs) {
             boolean allDone = true;
             for (Long id : jobIds) {
                 AnalysisJob job = pipelineStore.findJobById(id);

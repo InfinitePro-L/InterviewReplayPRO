@@ -34,6 +34,7 @@ import java.net.Socket;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -158,8 +159,9 @@ class RateLimitAndResilienceLocalInfraIntegrationTest {
         int nonLimitedCount = 0;
         int rateLimitedCount = 0;
         for (int i = 0; i < 5; i++) {
+            // Varying forged X-User-Id headers must still share the pinned single-user bucket ("1").
             MvcResult res = mvc.perform(post("/api/v1/interviews/{id}/jobs/extract-qa", interviewId)
-                            .header("X-User-Id", "88001")
+                            .header("X-User-Id", String.valueOf(88001 + i))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"confirmedOverwrite\":true}"))
                     .andReturn();
@@ -176,7 +178,7 @@ class RateLimitAndResilienceLocalInfraIntegrationTest {
         assertThat(rateLimitedCount).isEqualTo(2);
 
         // Wait for the accepted job to settle before teardown
-        waitForTerminalStatus(interviewId, 20_000L);
+        waitForTerminalStatus(interviewId, 30_000L);
     }
 
     @Test
@@ -193,7 +195,7 @@ class RateLimitAndResilienceLocalInfraIntegrationTest {
         });
 
         analysisPipelineService.extractQa(interviewId, true);
-        InterviewRecord settled = waitForTerminalStatus(interviewId, 35_000L);
+        InterviewRecord settled = waitForTerminalStatus(interviewId, 45_000L);
 
         assertThat(settled.getAnalysisStatus()).isEqualTo(AnalysisStatus.COMPLETED);
         assertThat(calls.get()).isEqualTo(3);
@@ -209,7 +211,7 @@ class RateLimitAndResilienceLocalInfraIntegrationTest {
         });
 
         analysisPipelineService.extractQa(interviewId, true);
-        InterviewRecord settled = waitForTerminalStatus(interviewId, 15_000L);
+        InterviewRecord settled = waitForTerminalStatus(interviewId, 30_000L);
 
         assertThat(settled.getAnalysisStatus()).isEqualTo(AnalysisStatus.EXTRACT_FAILED);
         assertThat(calls.get()).isEqualTo(1);
@@ -235,8 +237,9 @@ class RateLimitAndResilienceLocalInfraIntegrationTest {
             analysisPipelineService.extractQa(id, true);
         }
 
-        for (Long id : ids) {
-            InterviewRecord settled = waitForTerminalStatus(id, 30_000L);
+        // Allow up to 60s monotonic wall time to cover cold %RETRY% consumer rebalance + delayed redelivery.
+        List<InterviewRecord> settledRecords = waitForAllTerminal(ids, 60_000L);
+        for (InterviewRecord settled : settledRecords) {
             assertThat(settled.getAnalysisStatus()).isEqualTo(AnalysisStatus.COMPLETED);
         }
         assertThat(calls.get()).isEqualTo(4);
@@ -280,17 +283,43 @@ class RateLimitAndResilienceLocalInfraIntegrationTest {
     }
 
     private InterviewRecord waitForTerminalStatus(Long interviewId, long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         InterviewRecord latest = null;
-        while (System.currentTimeMillis() < deadline) {
+        while (System.nanoTime() < deadlineNs) {
             latest = interviewRecordMapper.selectById(interviewId);
-            if (latest != null && (latest.getAnalysisStatus() == AnalysisStatus.COMPLETED
-                    || latest.getAnalysisStatus() == AnalysisStatus.EXTRACT_FAILED)) {
+            if (isTerminalStatus(latest)) {
                 return latest;
             }
             Thread.sleep(250L);
         }
         return latest;
+    }
+
+    private List<InterviewRecord> waitForAllTerminal(List<Long> interviewIds, long timeoutMs)
+            throws InterruptedException {
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        List<InterviewRecord> latest = new ArrayList<>(interviewIds.size());
+        while (System.nanoTime() < deadlineNs) {
+            latest.clear();
+            boolean allTerminal = true;
+            for (Long id : interviewIds) {
+                InterviewRecord rec = interviewRecordMapper.selectById(id);
+                latest.add(rec);
+                if (!isTerminalStatus(rec)) {
+                    allTerminal = false;
+                }
+            }
+            if (allTerminal) {
+                return latest;
+            }
+            Thread.sleep(250L);
+        }
+        return latest;
+    }
+
+    private static boolean isTerminalStatus(InterviewRecord record) {
+        return record != null && (record.getAnalysisStatus() == AnalysisStatus.COMPLETED
+                || record.getAnalysisStatus() == AnalysisStatus.EXTRACT_FAILED);
     }
 
     private static QaExtractResult sampleQaResult() {

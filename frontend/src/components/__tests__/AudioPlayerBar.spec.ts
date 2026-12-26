@@ -14,7 +14,7 @@ vi.mock('@/api/interviews', () => ({
   interviewApi: apiMocks,
 }))
 
-vi.mock('element-plus', () => ({
+vi.mock('element-plus/es/components/message/index', () => ({
   ElMessage: messageMocks,
 }))
 

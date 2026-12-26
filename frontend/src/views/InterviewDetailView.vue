@@ -697,7 +697,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import { ApiError } from '@/api/http'
 import { interviewApi, isDemoMode } from '@/api/interviews'
 import AudioPlayerBar, { type AudioDeckMarker } from '@/components/AudioPlayerBar.vue'

@@ -129,7 +129,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import { interviewApi } from '@/api/interviews'
 import { formatMs } from '@/utils/format'
 

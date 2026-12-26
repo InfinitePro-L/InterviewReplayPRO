@@ -1,6 +1,4 @@
 import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
-import InterviewListView from '@/views/InterviewListView.vue'
-import InterviewDetailView from '@/views/InterviewDetailView.vue'
 
 const useHashHistory = import.meta.env.VITE_USE_MOCK === 'true'
 
@@ -10,12 +8,12 @@ const router = createRouter({
     {
       path: '/',
       name: 'interview-list',
-      component: InterviewListView,
+      component: () => import('@/views/InterviewListView.vue'),
     },
     {
       path: '/interviews/:id',
       name: 'interview-detail',
-      component: InterviewDetailView,
+      component: () => import('@/views/InterviewDetailView.vue'),
       props: (route) => ({ id: Number(route.params.id) }),
     },
   ],

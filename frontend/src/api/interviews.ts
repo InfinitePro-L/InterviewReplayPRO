@@ -1,5 +1,4 @@
 import { downloadBlob, requestJson, uploadFormDataWithProgress, type UploadProgress } from '@/api/http'
-import { mockApi } from '@/api/mockStore'
 import type {
   AnalysisStatusResponse,
   AudioUrlResponse,
@@ -29,6 +28,16 @@ import type {
 } from '@/types/interview'
 
 const DEMO_STORAGE_KEY = 'interview_replay_demo_mode'
+
+type MockApi = typeof import('@/api/mockStore')['mockApi']
+let mockApiPromise: Promise<MockApi> | null = null
+
+function loadMockApi(): Promise<MockApi> {
+  if (!mockApiPromise) {
+    mockApiPromise = import('@/api/mockStore').then((m) => m.mockApi)
+  }
+  return mockApiPromise
+}
 
 export function isStaticDemoBuild(): boolean {
   return import.meta.env.VITE_USE_MOCK === 'true'
@@ -62,7 +71,7 @@ export function setDemoMode(enabled: boolean): void {
 
 export const interviewApi = {
   listInterviews(query: ListInterviewsQuery = {}): Promise<PageResponse<InterviewSummary>> {
-    if (isDemoMode()) return mockApi.listInterviews(query)
+    if (isDemoMode()) return loadMockApi().then((m) => m.listInterviews(query))
     return requestJson('/api/v1/interviews', {
       method: 'GET',
       query: query as Record<string, unknown>,
@@ -70,7 +79,7 @@ export const interviewApi = {
   },
 
   createInterview(payload: CreateInterviewPayload): Promise<{ id: number }> {
-    if (isDemoMode()) return mockApi.createInterview(payload)
+    if (isDemoMode()) return loadMockApi().then((m) => m.createInterview(payload))
     return requestJson('/api/v1/interviews', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -78,12 +87,12 @@ export const interviewApi = {
   },
 
   getInterview(id: number): Promise<InterviewDetail> {
-    if (isDemoMode()) return mockApi.getInterview(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.getInterview(id))
     return requestJson(`/api/v1/interviews/${id}`, { method: 'GET' })
   },
 
   updateInterview(id: number, payload: UpdateInterviewPayload): Promise<InterviewDetail> {
-    if (isDemoMode()) return mockApi.updateInterview(id, payload)
+    if (isDemoMode()) return loadMockApi().then((m) => m.updateInterview(id, payload))
     return requestJson(`/api/v1/interviews/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -91,7 +100,7 @@ export const interviewApi = {
   },
 
   deleteInterview(id: number): Promise<{ deleted: boolean }> {
-    if (isDemoMode()) return mockApi.deleteInterview(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.deleteInterview(id))
     return requestJson(`/api/v1/interviews/${id}`, { method: 'DELETE' })
   },
 
@@ -100,7 +109,7 @@ export const interviewApi = {
     file: File,
     onProgress?: (progress: UploadProgress) => void
   ): Promise<JobDispatchResponse> {
-    if (isDemoMode()) return mockApi.uploadAudio(id, file, onProgress)
+    if (isDemoMode()) return loadMockApi().then((m) => m.uploadAudio(id, file, onProgress))
     const formData = new FormData()
     formData.append('file', file)
     return uploadFormDataWithProgress<JobDispatchResponse>(
@@ -144,27 +153,27 @@ export const interviewApi = {
   },
 
   getAudioUrl(id: number): Promise<AudioUrlResponse> {
-    if (isDemoMode()) return mockApi.getAudioUrl(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.getAudioUrl(id))
     return requestJson(`/api/v1/interviews/${id}/audio-url`, { method: 'GET' })
   },
 
   getAnalysisStatus(id: number): Promise<AnalysisStatusResponse> {
-    if (isDemoMode()) return mockApi.getAnalysisStatus(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.getAnalysisStatus(id))
     return requestJson(`/api/v1/interviews/${id}/analysis-status`, { method: 'GET' })
   },
 
   retryJob(id: number): Promise<JobDispatchResponse> {
-    if (isDemoMode()) return mockApi.retryJob(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.retryJob(id))
     return requestJson(`/api/v1/interviews/${id}/jobs/retry`, { method: 'POST' })
   },
 
   skipProofread(id: number): Promise<{ analysisStatus: 'READY_FOR_EXTRACT' }> {
-    if (isDemoMode()) return mockApi.skipProofread(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.skipProofread(id))
     return requestJson(`/api/v1/interviews/${id}/jobs/skip-proofread`, { method: 'POST' })
   },
 
   extractQa(id: number, confirmedOverwrite: boolean): Promise<JobDispatchResponse> {
-    if (isDemoMode()) return mockApi.extractQa(id, confirmedOverwrite)
+    if (isDemoMode()) return loadMockApi().then((m) => m.extractQa(id, confirmedOverwrite))
     return requestJson(`/api/v1/interviews/${id}/jobs/extract-qa`, {
       method: 'POST',
       body: JSON.stringify({ confirmedOverwrite }),
@@ -172,7 +181,7 @@ export const interviewApi = {
   },
 
   getTranscript(id: number): Promise<TranscriptResponse> {
-    if (isDemoMode()) return mockApi.getTranscript(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.getTranscript(id))
     return requestJson(`/api/v1/interviews/${id}/transcript`, { method: 'GET' })
   },
 
@@ -180,7 +189,7 @@ export const interviewApi = {
     id: number,
     payload: UpdateTranscriptPayload
   ): Promise<UpdateTranscriptResponse> {
-    if (isDemoMode()) return mockApi.updateTranscript(id, payload)
+    if (isDemoMode()) return loadMockApi().then((m) => m.updateTranscript(id, payload))
     return requestJson(`/api/v1/interviews/${id}/transcript`, {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -188,7 +197,7 @@ export const interviewApi = {
   },
 
   listQas(id: number, query: ListQasQuery = {}): Promise<QaListResponse> {
-    if (isDemoMode()) return mockApi.listQas(id, query)
+    if (isDemoMode()) return loadMockApi().then((m) => m.listQas(id, query))
     return requestJson(`/api/v1/interviews/${id}/qas`, {
       method: 'GET',
       query: query as Record<string, unknown>,
@@ -196,7 +205,7 @@ export const interviewApi = {
   },
 
   createQa(id: number, payload: CreateQaPayload): Promise<QaItem> {
-    if (isDemoMode()) return mockApi.createQa(id, payload)
+    if (isDemoMode()) return loadMockApi().then((m) => m.createQa(id, payload))
     return requestJson(`/api/v1/interviews/${id}/qas`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -204,7 +213,7 @@ export const interviewApi = {
   },
 
   updateQa(id: number, qaId: number, payload: UpdateQaPayload): Promise<QaItem> {
-    if (isDemoMode()) return mockApi.updateQa(id, qaId, payload)
+    if (isDemoMode()) return loadMockApi().then((m) => m.updateQa(id, qaId, payload))
     return requestJson(`/api/v1/interviews/${id}/qas/${qaId}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -212,17 +221,17 @@ export const interviewApi = {
   },
 
   deleteQa(id: number, qaId: number): Promise<{ deleted: boolean; qaCount: number }> {
-    if (isDemoMode()) return mockApi.deleteQa(id, qaId)
+    if (isDemoMode()) return loadMockApi().then((m) => m.deleteQa(id, qaId))
     return requestJson(`/api/v1/interviews/${id}/qas/${qaId}`, { method: 'DELETE' })
   },
 
   exportMarkdown(id: number, filename = `interview-${id}.md`): Promise<void> {
-    if (isDemoMode()) return mockApi.exportMarkdown(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.exportMarkdown(id))
     return downloadBlob(`/api/v1/interviews/${id}/export/markdown`, filename)
   },
 
   getSummary(id: number): Promise<SmartSummaryView> {
-    if (isDemoMode()) return mockApi.getSummary(id)
+    if (isDemoMode()) return loadMockApi().then((m) => m.getSummary(id))
     return requestJson(`/api/v1/interviews/${id}/summary`, { method: 'GET' })
   },
 
@@ -230,7 +239,7 @@ export const interviewApi = {
     id: number,
     payload: GenerateSummaryPayload = {}
   ): Promise<GenerateSummaryResponse> {
-    if (isDemoMode()) return mockApi.generateSummary(id, payload)
+    if (isDemoMode()) return loadMockApi().then((m) => m.generateSummary(id, payload))
     return requestJson(`/api/v1/interviews/${id}/summary/generate`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -238,7 +247,7 @@ export const interviewApi = {
   },
 
   updateSummary(id: number, payload: UpdateSummaryPayload): Promise<SmartSummaryView> {
-    if (isDemoMode()) return mockApi.updateSummary(id, payload)
+    if (isDemoMode()) return loadMockApi().then((m) => m.updateSummary(id, payload))
     return requestJson(`/api/v1/interviews/${id}/summary`, {
       method: 'PATCH',
       body: JSON.stringify(payload),

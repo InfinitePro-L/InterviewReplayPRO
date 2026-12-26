@@ -47,7 +47,7 @@ vi.mock('vue-router', () => ({
   onBeforeRouteLeave: () => {},
 }))
 
-vi.mock('element-plus', () => ({
+vi.mock('element-plus/es/components/message/index', () => ({
   ElMessage: {
     success: vi.fn(),
     warning: vi.fn(),

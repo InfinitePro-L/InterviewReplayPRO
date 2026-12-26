@@ -640,7 +640,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import { ApiError } from '@/api/http'
 import { interviewApi, isDemoMode, isStaticDemoBuild, setDemoMode } from '@/api/interviews'
 import ConfirmModal from '@/components/ConfirmModal.vue'

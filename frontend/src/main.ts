@@ -1,12 +1,17 @@
 import { createApp } from 'vue'
-import ElementPlus from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import 'element-plus/dist/index.css'
+import { ElSkeleton } from 'element-plus/es/components/skeleton/index'
+import { ElTag } from 'element-plus/es/components/tag/index'
+import 'element-plus/es/components/base/style/css'
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/skeleton/style/css'
+import 'element-plus/es/components/skeleton-item/style/css'
+import 'element-plus/es/components/tag/style/css'
 import '@/styles/main.css'
 import App from './App.vue'
 import router from './router'
 
 const app = createApp(App)
 app.use(router)
-app.use(ElementPlus, { locale: zhCn })
+app.component('ElSkeleton', ElSkeleton)
+app.component('ElTag', ElTag)
 app.mount('#app')

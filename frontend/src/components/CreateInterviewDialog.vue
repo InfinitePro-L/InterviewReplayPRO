@@ -622,7 +622,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import { interviewApi, isDemoMode } from '@/api/interviews'
 import type {
   AdmissionStage,

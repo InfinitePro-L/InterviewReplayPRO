@@ -6,6 +6,9 @@
       @click="handleCancel"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        :aria-label="title"
         class="pop-in bench-card w-full max-w-[440px] !shadow-2xl overflow-hidden"
         @click.stop
       >

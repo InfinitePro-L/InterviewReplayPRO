@@ -1,7 +1,7 @@
 <template>
-  <div class="flex h-screen flex-col overflow-hidden relative">
+  <div class="flex min-h-screen lg:h-screen flex-col lg:overflow-hidden relative">
     <!-- Sticky Frosted Topbar -->
-    <header class="shrink-0 h-[56px] topbar-glass px-5 flex items-center justify-between gap-3">
+    <header class="sticky top-0 z-20 lg:static shrink-0 h-[56px] topbar-glass px-5 flex items-center justify-between gap-3">
       <div class="flex items-center gap-3 min-w-0">
         <button
           type="button"
@@ -79,7 +79,7 @@
     <!-- Dual-Card Workspace -->
     <main
       ref="wsMainRef"
-      class="flex-1 min-h-0 flex flex-col lg:flex-row px-5 pt-4 pb-24 max-w-[1440px] w-full mx-auto overflow-hidden gap-3 lg:gap-0"
+      class="flex-1 min-h-0 flex flex-col lg:flex-row px-5 pt-4 pb-24 max-w-[1440px] w-full mx-auto lg:overflow-hidden gap-3 lg:gap-0"
     >
       <div v-if="loading" class="w-full bench-card p-6">
         <el-skeleton :rows="8" animated />
@@ -90,7 +90,7 @@
         <div
           v-if="!leftCollapsed"
           :style="isDesktop ? { width: `${splitRatio}%` } : undefined"
-          class="min-h-[260px] lg:min-h-0 lg:min-w-[310px] flex flex-col shrink-0"
+          class="min-h-[260px] max-h-[42vh] lg:max-h-none lg:min-h-0 lg:min-w-[310px] flex flex-col shrink-0"
         >
           <TranscriptPane
             ref="transcriptPaneRef"
@@ -129,7 +129,7 @@
         />
 
         <!-- Right Card: QA / Smart Summary / Meta -->
-        <section class="bench-card flex-1 min-w-0 min-h-0 flex flex-col">
+        <section class="bench-card flex-1 min-w-0 min-h-[460px] lg:min-h-0 flex flex-col">
           <!-- Recessed Tab Header -->
           <div class="shrink-0 px-6 py-3 border-b border-[#EFECE4] bg-[#FAF9F6] flex flex-wrap items-center justify-between gap-2">
             <div class="recessed-tray !rounded-full p-1 inline-flex items-center gap-0.5 text-xs">
@@ -1060,20 +1060,7 @@ async function fetchAll() {
     ])
     if (!isCurrentView(targetId, epoch)) return
 
-    if (route.query.confirmOverwriteQa === '1') {
-      const nextQuery = { ...route.query }
-      delete nextQuery.confirmOverwriteQa
-      router.replace({ query: nextQuery })
-      if (
-        detail.value &&
-        detail.value.qaManuallyModified &&
-        (detail.value.analysisStatus === 'EXTRACT_FAILED' ||
-          detail.value.analysisStatus === 'COMPLETED' ||
-          detail.value.analysisStatus === 'READY_FOR_EXTRACT')
-      ) {
-        openOverwriteQaModal(targetId, epoch)
-      }
-    }
+    consumeConfirmOverwriteQuery(targetId, epoch)
     syncPolling()
   } catch (err) {
     if (!isCurrentView(targetId, epoch)) return
@@ -1867,12 +1854,37 @@ async function executeDeleteInterview() {
   }
 }
 
+function consumeConfirmOverwriteQuery(targetId: number, epoch: number) {
+  if (route.query.confirmOverwriteQa !== '1') return
+  const nextQuery = { ...route.query }
+  delete nextQuery.confirmOverwriteQa
+  router.replace({ query: nextQuery })
+  if (
+    detail.value &&
+    detail.value.qaManuallyModified &&
+    (detail.value.analysisStatus === 'EXTRACT_FAILED' ||
+      detail.value.analysisStatus === 'COMPLETED' ||
+      detail.value.analysisStatus === 'READY_FOR_EXTRACT')
+  ) {
+    openOverwriteQaModal(targetId, epoch)
+  }
+}
+
 function syncTabFromRoute() {
   const t = route.query.tab
   if (t === 'meta' || t === 'ai-summary' || t === 'qas') {
     activeTab.value = t
   }
 }
+
+watch(
+  () => route.query.confirmOverwriteQa,
+  (val) => {
+    if (val === '1' && !loading.value && detail.value) {
+      consumeConfirmOverwriteQuery(props.id, viewEpoch)
+    }
+  }
+)
 
 watch(
   () => props.id,

@@ -179,7 +179,15 @@
       <!-- Empty State -->
       <div v-if="activeSegments.length === 0 && !editMode" class="py-14 px-4 text-center space-y-3">
         <div class="text-xs text-[#868B97]">
-          {{ hasAudio ? '录音解析中，完成后逐字稿将自动展示在此处。' : '本场尚未上传录音，补传后自动转码、转写并 AI 校对。' }}
+          {{
+            !hasAudio
+              ? '本场尚未上传录音，补传后自动转码、转写并 AI 校对。'
+              : isFailed
+                ? '当前阶段解析失败，请查看上方提示重试。'
+                : disabledEdit
+                  ? '录音解析中，完成后逐字稿将自动展示在此处。'
+                  : '暂无逐字稿句子。'
+          }}
         </div>
         <button
           v-if="!hasAudio"

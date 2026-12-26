@@ -169,3 +169,36 @@ docker compose up -d
 | Windows 下读取 `.env` 首个变量失败 | 文件带 UTF-8 BOM 头 | 用 VS Code 右下角将编码切换为 `UTF-8`（无 BOM）并保存。 |
 | `backend` 长时间 `starting` 或重启 | 等待 MySQL / RocketMQ 就绪，或密码与已有数据卷不一致 | 执行 `docker compose logs -f backend` 查看详细报错；注意已有 `mysql_data` 卷初始化后修改 `.env` 中的 `MYSQL_PASSWORD` 不会更改库内密码。 |
 | 国内网络拉取 GHCR / Docker Hub 镜像缓慢 | 跨境网络波动 | 在 Docker Desktop / Docker Daemon 配置镜像加速，或克隆源码仓库后执行 `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml --env-file deploy/.env up -d --build` 本地构建。 |
+
+---
+
+## 八、本地全栈模式（零云依赖，`profile=local`）
+
+源码仓库根目录的 `docker-compose.yml` 额外提供 `minio` 与 `whisper` 两个服务（`profiles: ["local"]`），配合已有的 `mysql`、`redis`、`rocketmq-namesrv/broker`，可以在完全不依赖阿里云 OSS / 百炼 ASR 的情况下跑通全链路（仅 LLM 仍需 DeepSeek Key）。
+
+```bash
+# 在源码仓库根目录执行：启动 MySQL + Redis + RocketMQ + MinIO + Whisper
+docker compose --profile local --profile mq up -d --build
+
+# 关键环境变量（写入仓库根目录 .env）
+# STORAGE_TYPE=minio
+# MINIO_ENDPOINT=http://minio:9000
+# MINIO_BUCKET=interview-replay
+# MINIO_ACCESS_KEY=minioadmin
+# MINIO_SECRET_KEY=minioadmin
+# ASR_TYPE=whisper
+# WHISPER_BASE_URL=http://whisper:9100
+# ANALYSIS_DISPATCHER_MODE=rocketmq
+# ROCKETMQ_NAME_SERVER=rocketmq-namesrv:9876
+# ANALYSIS_DEDUP_ENABLED=true
+# ANALYSIS_RATE_LIMIT_ENABLED=true
+```
+
+| 服务 | 端口 | 说明 |
+| :--- | :--- | :--- |
+| minio | 9000 / 9001 | S3 兼容对象存储，控制台 `http://127.0.0.1:9001`（minioadmin/minioadmin） |
+| whisper | 9100 | faster-whisper 本地转写，首次启动会下载模型（默认 small） |
+| rocketmq-namesrv | 9876 | 消息队列 NameServer |
+| rocketmq-broker | 20909 / 20911 | 消息队列 Broker（宿主机端口与容器内 10909/10911 映射） |
+
+> 注意：`docker-compose.yml` 中的 RocketMQ 端口映射到宿主机 20909/20911，若后端跑在宿主机上而不是容器内，`ROCKETMQ_NAME_SERVER=127.0.0.1:9876` 时 Broker 需要让客户端能访问到 20911，推荐直接把后端也放进 compose 网络（`ROCKETMQ_NAME_SERVER=rocketmq-namesrv:9876`）。

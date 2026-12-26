@@ -1,0 +1,85 @@
+{
+  "description": "摘要忠实度（groundedness）评测集：summary_point 为摘要中的一条结论，source_text 为该场面试逐字稿原文，evidence 为支撑该结论必须出现在原文中的关键词（任一缺失即视为无原文依据）。expected_grounded 为人工标注答案，用于校验启发式判定的准确率。",
+  "samples": [
+    {
+      "id": "S01",
+      "interview_id": 40,
+      "summary_point": "候选人做了自我介绍，说明自己是计算机专业研究生，面试后端开发岗位。",
+      "source_text": "你好,请先做一个自我介绍。我叫张三,是计算机专业的研究生,今天面试的岗位是后端开发。",
+      "evidence": ["计算机专业", "研究生", "后端开发"],
+      "expected_grounded": true
+    },
+    {
+      "id": "S02",
+      "interview_id": 40,
+      "summary_point": "候选人在项目中做过大文件分片上传和异步任务处理。",
+      "source_text": "我在项目里,做过大文件分片上传和异步任务处理。",
+      "evidence": ["大文件分片上传", "异步任务处理"],
+      "expected_grounded": true
+    },
+    {
+      "id": "S03",
+      "interview_id": 40,
+      "summary_point": "候选人熟练掌握 Java 并发、数据库与缓存，并有高并发系统调优经验。",
+      "source_text": "我叫张三,是计算机专业的研究生,今天面试的岗位是后端开发。我在项目里,做过大文件分片上传和异步任务处理。",
+      "evidence": ["Java 并发", "数据库与缓存", "高并发", "调优"],
+      "expected_grounded": false
+    },
+    {
+      "id": "S04",
+      "interview_id": 40,
+      "summary_point": "面试官要求候选人先做自我介绍。",
+      "source_text": "你好,请先做一个自我介绍。",
+      "evidence": ["自我介绍"],
+      "expected_grounded": true
+    },
+    {
+      "id": "S05",
+      "interview_id": 40,
+      "summary_point": "候选人提到自己有大厂实习经历，并负责过核心交易链路。",
+      "source_text": "我叫张三,是计算机专业的研究生,今天面试的岗位是后端开发。我在项目里,做过大文件分片上传和异步任务处理。",
+      "evidence": ["大厂", "实习", "核心交易"],
+      "expected_grounded": false
+    },
+    {
+      "id": "S06",
+      "interview_id": 40,
+      "summary_point": "候选人的项目涉及分片上传和异步处理两个技术点。",
+      "source_text": "我在项目里,做过大文件分片上传和异步任务处理。",
+      "evidence": ["分片上传", "异步"],
+      "expected_grounded": true
+    },
+    {
+      "id": "S07",
+      "interview_id": 40,
+      "summary_point": "候选人面试的岗位是算法工程师。",
+      "source_text": "我叫张三,是计算机专业的研究生,今天面试的岗位是后端开发。",
+      "evidence": ["算法工程师"],
+      "expected_grounded": false
+    },
+    {
+      "id": "S08",
+      "interview_id": 40,
+      "summary_point": "候选人来自计算机专业，目前是研究生。",
+      "source_text": "我叫张三,是计算机专业的研究生,今天面试的岗位是后端开发。",
+      "evidence": ["计算机专业", "研究生"],
+      "expected_grounded": true
+    },
+    {
+      "id": "S09",
+      "interview_id": 40,
+      "summary_point": "候选人表示自己不会写代码，正在考虑转行。",
+      "source_text": "我叫张三,是计算机专业的研究生,今天面试的岗位是后端开发。我在项目里,做过大文件分片上传和异步任务处理。",
+      "evidence": ["不会写代码", "转行"],
+      "expected_grounded": false
+    },
+    {
+      "id": "S10",
+      "interview_id": 40,
+      "summary_point": "面试开场要求候选人做自我介绍，候选人随后介绍了学历背景、求职岗位和项目经历。",
+      "source_text": "你好,请先做一个自我介绍。我叫张三,是计算机专业的研究生,今天面试的岗位是后端开发。我在项目里,做过大文件分片上传和异步任务处理。",
+      "evidence": ["自我介绍", "计算机专业", "后端开发", "项目"],
+      "expected_grounded": true
+    }
+  ]
+}

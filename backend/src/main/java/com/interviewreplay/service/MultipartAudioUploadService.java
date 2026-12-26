@@ -426,10 +426,6 @@ public class MultipartAudioUploadService {
                         uploadId, UploadSessionStatus.UPLOADING, claimedAtNanos, timeoutSeconds);
                 throw ex;
             }
-        } catch (RuntimeException ex) {
-            transitionOwnedCompletingIfStillValid(
-                    uploadId, UploadSessionStatus.UPLOADING, claimedAtNanos, timeoutSeconds);
-            throw ex;
         }
 
         if (!alreadyMergedInOss) {

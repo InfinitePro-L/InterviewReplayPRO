@@ -404,7 +404,8 @@ public class InterviewService {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         Long ownerId = record.getUserId();
-        if (ownerId != null && ownerId != UserContext.currentUserId()) {
+        Long ctxUser = UserContext.get();
+        if (ctxUser != null && ownerId != null && !ownerId.equals(ctxUser)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         return record;

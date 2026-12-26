@@ -69,10 +69,6 @@ public class IngressRateLimitInterceptor implements HandlerInterceptor {
         if (ctxUser != null) {
             return String.valueOf(ctxUser);
         }
-        String header = request.getHeader("X-User-Id");
-        if (header != null && header.matches("\\d{1,19}")) {
-            return header;
-        }
         return DEFAULT_USER_ID;
     }
 }

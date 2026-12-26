@@ -15,6 +15,9 @@ venv/
 backend/target/
 backend/.gradle/
 backend/build/
+gateway/target/
+gateway/.gradle/
+gateway/build/
 *.jar
 *.war
 *.log

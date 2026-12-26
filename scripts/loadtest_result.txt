@@ -1,0 +1,3 @@
+{"name": "cache-hit-transcript", "threads": 24, "duration_sec": 10, "requests": 15914, "qps": 1591.4, "avg_ms": 15.012198919184193, "p50_ms": 14.189099998475285, "p95_ms": 22.6316999996925, "p99_ms": 33.12740000001213, "statuses": {"200": 15914}}
+{"name": "db-list-interviews", "threads": 24, "duration_sec": 10, "requests": 13392, "qps": 1339.2, "avg_ms": 17.86066196236756, "p50_ms": 17.164499999125837, "p95_ms": 25.568299999576993, "p99_ms": 33.2072999990487, "statuses": {"200": 13392}}
+{"name": "ingress-rate-limit-burst", "requests": 20, "statuses": {"409": 10, "429": 10}}
